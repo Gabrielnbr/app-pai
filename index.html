@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Saúde do Pai</title>
+  <link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+  <header class="topo">
+    <h1>Saúde do Pai</h1>
+    <div id="quem" class="quem" hidden>
+      <span id="quem-nome"></span>
+      <button id="btn-sair" class="btn-link" type="button">Sair</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Tela de login -->
+    <section id="tela-login" hidden>
+      <form id="form-login" class="cartao" autocomplete="on">
+        <h2>Entrar</h2>
+        <label>Usuário
+          <input id="login-usuario" name="usuario" autocomplete="username" autocapitalize="none" required>
+        </label>
+        <label>Senha
+          <input id="login-senha" name="senha" type="password" autocomplete="current-password" required>
+        </label>
+        <button class="btn-grande" type="submit">Entrar</button>
+        <p id="login-erro" class="erro" role="alert"></p>
+      </form>
+    </section>
+
+    <!-- Tela inicial (provisória: só confirma quem entrou) -->
+    <section id="tela-inicio" hidden>
+      <div class="cartao">
+        <h2>Olá, <span id="inicio-nome"></span></h2>
+        <p>Perfil: <strong id="inicio-perfil"></strong></p>
+        <p class="nota">Login funcionando. As telas Hoje, Registrar, Histórico e Escala vêm nas próximas etapas.</p>
+      </div>
+    </section>
+  </main>
+
+  <div id="aviso" class="aviso" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
