@@ -12,6 +12,7 @@ const CH_HOJE = 'saudepai.hoje';
 const CH_FILA = 'saudepai.fila';
 const CH_RECUSADOS = 'saudepai.recusados';
 const CH_HISTORICO = 'saudepai.historico';
+const CH_ESCALA = 'saudepai.escala';
 
 const $ = (id) => document.getElementById(id);
 
@@ -134,8 +135,10 @@ async function processarFila() {
   }
   if (recarregar) carregarHoje(true);
   else if (ultimaTela) receberHoje(ultimaTela);
-  if ((chegou || recarregar) && telaAtual === 'tela-historico') carregarHistorico();
-  else if (telaAtual === 'tela-historico' && !$('tela-historico').querySelector('form')) desenharHistorico();
+  // Histórico e Escala abertos: relê depois que algo chegou à planilha; senão só redesenha (contagem de pendentes).
+  const reler = { 'tela-historico': [carregarHistorico, desenharHistorico], 'tela-escala': [carregarEscala, desenharEscala] }[telaAtual];
+  if (reler && (chegou || recarregar)) reler[0]();
+  else if (reler && !$(telaAtual).querySelector('form')) reler[1]();
 }
 
 window.addEventListener('online', () => { conexao.online = true; atualizarIndicador(); processarFila(); });
@@ -198,7 +201,7 @@ const DESENHAR = {
   'tela-hoje': () => estado && desenharHoje(estado),
   'tela-registrar': () => desenharRegistrar(),
   'tela-historico': () => { desenharHistorico(); carregarHistorico(); },   // mostra o guardado e atualiza por trás
-  'tela-escala': () => desenharEscala(),
+  'tela-escala': () => { desenharEscala(); carregarEscala(); },
   'tela-cadastros': () => desenharCadastros(),
   'tela-envios': () => desenharEnvios(),
 };
@@ -268,7 +271,8 @@ $('btn-sair').addEventListener('click', async () => {
   const n = fila().length;
   if (n && !confirm(`Há ${n} registro(s) ainda não enviado(s) para a planilha. Se sair agora, eles se perdem. Sair mesmo assim?`)) return;
   try { await chamar('sair'); } catch (e) { /* sai do aparelho mesmo sem internet */ }
-  for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO]) gravarJson(ch, null);
+  for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO, CH_ESCALA]) gravarJson(ch, null);
+  escalaDados = null;
   estado = null;
   historico = null;
   pacienteHist = '';
@@ -542,7 +546,8 @@ function campo(c) {
       entrada = el('input', { id, name: c.nome, type: 'number', inputmode: 'decimal', step: c.passo || 'any', min: c.min, max: c.max, value: c.valor });
       break;
     case 'lista':
-      entrada = el('select', { id, name: c.nome }, el('option', { value: '' }, 'Escolha…'), c.opcoes.map((o) => el('option', { value: o }, o)));
+      entrada = el('select', { id, name: c.nome }, el('option', { value: '' }, 'Escolha…'),
+        c.opcoes.map((o) => (typeof o === 'string' ? el('option', { value: o }, o) : el('option', { value: o.valor }, o.texto))));
       break;
     case 'botoes':
       entrada = el('div', { class: 'grupo-botoes' + (c.opcoes.length > 4 ? ' muitos' : '') },
@@ -791,6 +796,7 @@ function rotuloDia(d) {
   const curto = `${dd}/${mm}`;
   if (d.data === new Date().toLocaleDateString('pt-BR')) return `Hoje · ${curto}`;
   if (d.data === new Date(Date.now() - 864e5).toLocaleDateString('pt-BR')) return `Ontem · ${curto}`;
+  if (d.data === new Date(Date.now() + 864e5).toLocaleDateString('pt-BR')) return `Amanhã · ${curto}`;
   return `${dia.toLocaleDateString('pt-BR', { weekday: 'long' })} · ${curto}`;
 }
 
@@ -936,29 +942,144 @@ function abrirCorrecao(i) {
   window.scrollTo(0, 0);
 }
 
-// ---------------------------------------------------------------- Escala (molde)
+// ---------------------------------------------------------------- Escala (só o admin mexe: D10)
+
+let escalaDados = lerJson(CH_ESCALA, null);   // { r, quando }
+let pedidoEscala = 0;
+
+async function carregarEscala() {
+  const meu = ++pedidoEscala;
+  try {
+    const r = await chamar('escala');
+    if (meu !== pedidoEscala) return;
+    if (r.ok) {
+      escalaDados = { r, quando: Date.now() };
+      gravarJson(CH_ESCALA, escalaDados);
+    } else if (!r.sair) avisar(r.erro, 6);
+  } catch (err) {
+    if (meu === pedidoEscala) avisar(escalaDados ? 'Sem conexão: mostrando a última escala guardada.' : 'Sem conexão. Tente de novo.', 5);
+  }
+  if (meu === pedidoEscala && telaAtual === 'tela-escala' && !$('tela-escala').querySelector('form')) desenharEscala();
+}
+
+const ICONE_TURNO = { Diurno: '☀️', Noturno: '🌙', Atendimento: '🩺' };
+const dataIso = (dataBR) => dataBR.split('/').reverse().join('-');
 
 function desenharEscala() {
   if (!estado) return;
-  const p = estado.plantao;
-  const dias = [];
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(Date.now() + i * 864e5);
-    dias.push(d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' }));
-  }
-  preencher($('tela-escala'), 
+  const tela = $('tela-escala');
+  const r = escalaDados && escalaDados.r;
+  const agora = r ? r.agora : estado.plantao;
+  const pendentes = fila().filter((f) => f.acao.startsWith('escala_')).length;
+  const topo = [
     el('h2', { class: 'titulo-secao' }, 'Escala'),
-    el('div', { class: 'cartao' }, el('strong', {}, `Agora (${p.turno.toLowerCase()}): `),
-      p.pessoas.length ? p.pessoas.map((x) => x.nome).join(', ') : 'ninguém na escala'),
-    el('h3', { class: 'dia' }, 'Próximos 7 dias'),
-    el('div', { class: 'lista' }, dias.map((d) => el('div', { class: 'cartao linha-escala' },
-      el('strong', {}, d),
-      el('div', {}, '☀️ Diurno: —'),
-      el('div', {}, '🌙 Noturno: —'),
-      el('div', { class: 'nota' }, 'Atendimentos: —'),
-      ehAdmin() ? el('button', { class: 'btn-link', type: 'button', onclick: () => avisar('Molde: a troca entra na etapa da Escala.', 3) }, 'Trocar') : null))),
-    el('p', { class: 'nota' }, 'Molde: os nomes vêm da aba escala na etapa da Escala.'),
-  );
+    el('div', { class: 'cartao' }, el('strong', {}, `Agora (${agora.turno.toLowerCase()}): `),
+      agora.pessoas.length ? agora.pessoas.map((x) => x.nome).join(', ') : 'ninguém na escala'),
+    r && r.pode_editar ? el('button', { class: 'btn-grande btn-secundario espaco-acima', type: 'button', onclick: () => abrirNovoEscala(r) },
+      '+ Novo plantão ou atendimento') : null,
+    pendentes ? el('p', { class: 'etiqueta-envio' }, `⬆ ${pendentes} mudança(s) na escala a caminho da planilha.`) : null,
+    el('p', { class: 'nota' }, escalaDados ? `Atualizado às ${horaDe(escalaDados.quando)}. ` : 'Carregando… ',
+      el('button', { class: 'btn-link', type: 'button', onclick: () => { avisar('Atualizando…', 2); carregarEscala(); } }, 'Atualizar')),
+  ];
+  if (!r) return preencher(tela, topo);
+  preencher(tela, topo, el('div', { class: 'lista' }, r.dias.map((d) => el('div', { class: 'cartao linha-escala' },
+    el('strong', {}, rotuloDia(d)),
+    ['Diurno', 'Noturno'].map((t) => (d[t].length ? d[t].map((p) => itemEscala(p, d, r))
+      : el('div', { class: 'escala-item vazio' }, `${ICONE_TURNO[t]} ${t}: ninguém escalado`))),
+    d.Atendimento.map((p) => itemEscala(p, d, r))))));
+}
+
+function itemEscala(p, d, r) {
+  const texto = p.turno === 'Atendimento'
+    ? `${p.hora_inicio}–${p.hora_fim} · ${p.especialidade || 'Atendimento'} · ${p.nome} · ${p.local}`
+    : `${p.turno}: ${p.nome}`;
+  const mudando = fila().some((f) => f.acao.startsWith('escala_') && f.dados.id === p.id);
+  return el('div', { class: 'escala-item' },
+    el('div', {}, `${ICONE_TURNO[p.turno]} ${texto}`,
+      p.no_lugar_de ? el('div', { class: 'nota' }, `no lugar de ${p.no_lugar_de}` + (p.motivo ? ` · ${p.motivo}` : '')) : null,
+      mudando ? el('div', { class: 'etiqueta-envio' }, '⬆ mudança a caminho') : null),
+    r.pode_editar && !mudando ? el('div', { class: 'escala-acoes' },
+      el('button', { class: 'btn-link', type: 'button', onclick: () => abrirTroca(p, d, r) }, 'Trocar'),
+      el('button', { class: 'btn-link', type: 'button', onclick: () => abrirCancelar(p, d) }, 'Cancelar')) : null);
+}
+
+function opcoesPessoas(lista) {
+  return lista.map((e) => ({ valor: e.id, texto: `${e.nome} — ${e.especialidade || e.funcao}` }));
+}
+
+function formEscala(spec) {
+  preencher($('tela-escala'), formulario({ acao: 'escala', ...spec }, () => desenharEscala()));
+  window.scrollTo(0, 0);
+}
+
+function abrirNovoEscala(r) {
+  const pessoas = [...r.equipe_plantao, ...r.equipe_atendimento];
+  formEscala({
+    titulo: 'Novo plantão ou atendimento',
+    campos: [
+      { nome: 'data', rotulo: 'Dia', tipo: 'date', valor: dataIso(r.dias[0].data), ajuda: 'Noturno: o dia em que o plantão começa (19h)' },
+      { nome: 'turno', rotulo: 'Turno', tipo: 'botoes', opcoes: ['Diurno', 'Noturno', 'Atendimento'] },
+      { nome: 'profissional_id', rotulo: 'Quem', tipo: 'lista', opcoes: opcoesPessoas(pessoas) },
+      { nome: 'local', rotulo: 'Local (só atendimento)', tipo: 'botoes', opcoes: ['Em casa', 'Fora de casa'] },
+      { nome: 'hora_inicio', rotulo: 'Início (só atendimento)', tipo: 'time', meia: true },
+      { nome: 'hora_fim', rotulo: 'Fim (só atendimento)', tipo: 'time', meia: true },
+      { nome: 'motivo', rotulo: 'Observação', tipo: 'area' },
+    ],
+    salvar: (form, erro, voltar) => {
+      const d = dadosDoForm(form);
+      if (!d.data) return erro('Escolha o dia.');
+      if (!d.turno) return erro('Marque o turno.');
+      if (!d.profissional_id) return erro('Escolha quem.');
+      const p = pessoas.find((x) => x.id === d.profissional_id);
+      const deAtendimento = r.equipe_atendimento.some((x) => x.id === d.profissional_id);
+      if ((d.turno === 'Atendimento') !== deAtendimento) {
+        return erro(d.turno === 'Atendimento' ? 'Atendimento é de médico(a) ou terapeuta.' : 'Plantão é de técnico(a), enfermeiro(a) ou cuidador(a).');
+      }
+      if (d.turno === 'Atendimento') {
+        if (!d.local) return erro('Marque o local.');
+        if (!d.hora_inicio || !d.hora_fim || d.hora_fim <= d.hora_inicio) return erro('Informe o início e o fim (fim depois do início).');
+      }
+      enfileirar('escala_novo', d, `Escala: ${d.turno} ${d.data.split('-').reverse().join('/')} · ${p.nome}`);
+      avisar('Enviado ✓', 2);
+      voltar();
+    },
+  });
+}
+
+function abrirTroca(p, d, r) {
+  const grupo = p.turno === 'Atendimento' ? r.equipe_atendimento : r.equipe_plantao;
+  formEscala({
+    titulo: `Trocar: ${p.nome}`,
+    nota: `${p.turno} de ${d.data}. Fica registrado quem saiu, quem entrou e o motivo (nada é apagado).`,
+    campos: [
+      { nome: 'profissional_id', rotulo: 'Quem vem no lugar', tipo: 'lista', opcoes: opcoesPessoas(grupo.filter((x) => x.id !== p.profissional_id)) },
+      { nome: 'motivo', rotulo: 'Motivo (obrigatório)', tipo: 'area' },
+    ],
+    salvar: (form, erro, voltar) => {
+      const dados = dadosDoForm(form);
+      if (!dados.profissional_id) return erro('Escolha quem vem no lugar.');
+      if (!dados.motivo) return erro('Escreva o motivo da troca.');
+      const novo = grupo.find((x) => x.id === dados.profissional_id);
+      enfileirar('escala_trocar', { ...dados, id: p.id }, `Troca: ${p.turno} ${d.data} · ${p.nome} → ${novo.nome}`);
+      avisar('Troca enviada ✓', 2);
+      voltar();
+    },
+  });
+}
+
+function abrirCancelar(p, d) {
+  formEscala({
+    titulo: `Cancelar: ${p.nome}`,
+    nota: `${p.turno} de ${d.data}` + (p.hora_inicio ? `, ${p.hora_inicio}–${p.hora_fim}` : '') + '. A linha fica na planilha como Cancelada.',
+    campos: [{ nome: 'motivo', rotulo: 'Motivo (obrigatório)', tipo: 'area' }],
+    salvar: (form, erro, voltar) => {
+      const dados = dadosDoForm(form);
+      if (!dados.motivo) return erro('Escreva o motivo do cancelamento.');
+      enfileirar('escala_cancelar', { ...dados, id: p.id }, `Cancelamento: ${p.turno} ${d.data} · ${p.nome}`);
+      avisar('Cancelamento enviado ✓', 2);
+      voltar();
+    },
+  });
 }
 
 // ---------------------------------------------------------------- início

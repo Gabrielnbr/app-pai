@@ -281,6 +281,12 @@ select, textarea {
 .linha-hist .lapis { color: var(--primaria); text-align: right; }
 .destaque { color: var(--erro); font-weight: 700; }
 .linha-escala { display: grid; gap: 2px; padding: 12px 14px; }
+.escala-item {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+  padding: 6px 0; border-top: 1px solid var(--borda); overflow-wrap: anywhere;
+}
+.escala-item.vazio { color: #b26a00; }
+.escala-acoes { display: flex; gap: 12px; flex-shrink: 0; }
 .item-envio { display: grid; gap: 4px; padding: 12px 14px; }
 .item-recusado { border-color: var(--erro); }
 .espaco-acima { margin-top: 12px; }

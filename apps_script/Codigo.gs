@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.4.0';
+const VERSAO = '0.5.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const PERFIS = ['admin', 'enfermagem', 'leitura'];
@@ -38,7 +38,8 @@ const DESTAQUES_SINAIS = {      // T5: valores que aparecem em destaque no hist�
 // Velocidade: cada leitura de aba custa ~0,5 s. As abas de cadastro ficam guardadas no cache do Apps Script e são
 // relidas quando alguém as edita na planilha (onEdit) ou quando o app grava nelas; no máximo a cada CACHE_MIN.
 // A aba administracao é sempre lida da planilha.
-const ABAS_EM_CACHE = ['acesso', 'paciente', 'equipe', 'medicamento', 'prescricao', 'prescricao_horario', 'escala'];
+const ABAS_EM_CACHE = ['acesso', 'paciente', 'equipe', 'medicamento', 'prescricao', 'prescricao_horario', 'escala',
+  'especialidade', 'agenda_recorrente'];
 const CACHE_MIN = 30;
 let MEMO_ = {};       // tabelas já lidas nesta execução
 let PLANILHA_ = null;
@@ -97,11 +98,15 @@ const ACOES_ = {
   registrar_evacuacao: registrarEvacuacao_,
   historico: historico_,
   corrigir: corrigir_,
+  escala: escala_,
+  escala_novo: escalaNovo_,
+  escala_trocar: escalaTrocar_,
+  escala_cancelar: escalaCancelar_,
 };
 
 /** Ações que gravam: rodam uma de cada vez (trava) e no máximo uma vez por `uid`. */
 const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao',
-  'corrigir'];
+  'corrigir', 'escala_novo', 'escala_trocar', 'escala_cancelar'];
 
 /**
  * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
@@ -646,6 +651,228 @@ function corrigir_(u, dados) {
   return ehDose ? { ok: true, recarregar: true } : { ok: true, id: l.id };
 }
 
+// ---------------------------------------------------------------- Escala (modelo v3, D7–D10)
+
+const ESCALA_DIAS = 14;          // a tela mostra hoje + 13 dias
+const AGENDA_DIAS = 30;          // atendimentos fixos gerados com 30 dias de antecedência (D7)
+const TURNOS = ['Diurno', 'Noturno', 'Atendimento'];
+const FUNCOES_PLANTAO = ['Técnico(a) de enfermagem', 'Enfermeiro(a)', 'Cuidador(a)'];   // D8
+const FUNCOES_ATENDIMENTO = ['Médico(a)', 'Terapeuta'];
+const LOCAIS = ['Em casa', 'Fora de casa'];
+const DIAS_SEMANA = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+
+/** "aaaaMMdd" → dias desde 01/01/1970 (conta inteira, sem fuso). */
+function diaNumero_(chave) {
+  return Date.UTC(Number(chave.slice(0, 4)), Number(chave.slice(4, 6)) - 1, Number(chave.slice(6, 8))) / 864e5;
+}
+
+/** A regra da agenda vale nesse dia? (ativa, dia da semana, período e, se quinzenal, a semana certa) */
+function regraValeNoDia_(r, chave) {
+  if (!r || !ativo_(r.ativo)) return false;
+  const n = diaNumero_(chave);
+  if (DIAS_SEMANA[(n + 4) % 7] !== r.dia_semana) return false;   // 01/01/1970 foi quinta-feira
+  const ini = chaveDia_(r.data_inicio);
+  if (!ini || chave < ini) return false;
+  if (r.data_fim && chave > chaveDia_(r.data_fim)) return false;
+  return r.frequencia !== 'Quinzenal' || Math.floor((n - diaNumero_(ini)) / 7) % 2 === 0;
+}
+
+/**
+ * Cria na escala os atendimentos dos próximos AGENDA_DIAS dias a partir da agenda_recorrente (id determinístico
+ * ESC-AAAAMMDD-AGR-NNN: rodar de novo não duplica) e cancela os futuros cuja regra deixou de valer.
+ */
+function gerarAgenda_(u) {
+  const tz = fuso_();
+  const agora = new Date();
+  const hoje = chaveDiaDe_(agora, tz);
+  const agoraTxt = Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm');
+  const regras = tabela_('agenda_recorrente').linhas;
+  const regrasIdx = indexar_(regras);
+  const esc = tabela_('escala');
+  const existentes = {};
+  esc.linhas.forEach(function (e) { existentes[e.id] = true; });
+
+  const novas = [];
+  for (let i = 0; i < AGENDA_DIAS; i++) {
+    const dia = new Date(agora.getTime() + i * 864e5);
+    const chave = chaveDiaDe_(dia, tz);
+    regras.forEach(function (r) {
+      const id = 'ESC-' + chave + '-' + r.id;
+      if (existentes[id] || !regraValeNoDia_(r, chave)) return;
+      novas.push({
+        id: id, data: Utilities.formatDate(dia, tz, 'dd/MM/yyyy'), turno: 'Atendimento', profissional_id: r.profissional_id,
+        local: r.local, hora_inicio: lerHorario_(r.hora_inicio) || '', hora_fim: lerHorario_(r.hora_fim) || '',
+        situacao: 'Prevista', agenda_id: r.id, registrado_por: u.usuario, registrado_em: agoraTxt, editado_por: u.usuario,
+      });
+    });
+  }
+  esc.linhas.forEach(function (e) {
+    const chave = chaveDia_(e.data);
+    if (!e.agenda_id || e.situacao !== 'Prevista' || chave <= hoje || regraValeNoDia_(regrasIdx[e.agenda_id], chave)) return;
+    gravarCampos_(esc, e._linha, {
+      situacao: 'Cancelada', motivo: 'Agenda alterada em ' + agoraTxt.slice(0, 10), editado_por: u.usuario,
+    });
+  });
+  if (novas.length) inserirLinhas_(esc, novas);
+}
+
+/** Hoje + ESCALA_DIAS-1 dias: plantões Diurno/Noturno e atendimentos Previstos, mais as listas para o admin. */
+function escala_(u) {
+  const cache = CacheService.getScriptCache();
+  const tz = fuso_();
+  const agora = new Date();
+  const hoje = chaveDiaDe_(agora, tz);
+  if (cache.get('agenda_gerada') !== hoje) {
+    const trava = LockService.getScriptLock();
+    trava.waitLock(20000);
+    try { gerarAgenda_(u); } finally { trava.releaseLock(); }
+    cache.put('agenda_gerada', hoje, 6 * 3600);
+  }
+
+  const equipe = tabela_('equipe').linhas;
+  const equipeIdx = indexar_(equipe);
+  const espIdx = indexar_(tabela_('especialidade').linhas);
+  const linhas = tabela_('escala').linhas;
+  const linhasIdx = indexar_(linhas);
+  const nome = function (id) { return (equipeIdx[id] || {}).nome || id; };
+
+  const dias = {};
+  const ordem = [];
+  for (let i = 0; i < ESCALA_DIAS; i++) {
+    const d = new Date(agora.getTime() + i * 864e5);
+    const chave = chaveDiaDe_(d, tz);
+    dias[chave] = { chave: chave, data: Utilities.formatDate(d, tz, 'dd/MM/yyyy'),
+      dia_semana: DIAS_SEMANA[(diaNumero_(chave) + 4) % 7], Diurno: [], Noturno: [], Atendimento: [] };
+    ordem.push(chave);
+  }
+  linhas.forEach(function (e) {
+    const dia = e.situacao === 'Prevista' && dias[chaveDia_(e.data)];
+    if (!dia || TURNOS.indexOf(e.turno) < 0) return;
+    const p = equipeIdx[e.profissional_id] || {};
+    const original = e.substitui_id && linhasIdx[e.substitui_id];
+    dia[e.turno].push({
+      id: e.id, turno: e.turno, profissional_id: e.profissional_id, nome: nome(e.profissional_id),
+      especialidade: (espIdx[p.especialidade_id] || {}).nome || '',
+      local: e.local || '', hora_inicio: lerHorario_(e.hora_inicio) || '', hora_fim: lerHorario_(e.hora_fim) || '',
+      no_lugar_de: original ? nome(original.profissional_id) : '', motivo: e.motivo || '', fixo: !!e.agenda_id,
+    });
+  });
+  ordem.forEach(function (k) {
+    dias[k].Atendimento.sort(function (a, b) { return a.hora_inicio < b.hora_inicio ? -1 : a.hora_inicio > b.hora_inicio ? 1 : 0; });
+  });
+
+  const lista = function (funcoes) {
+    return equipe
+      .filter(function (e) { return ativo_(e.ativo) && funcoes.indexOf(e.funcao) >= 0; })
+      .map(function (e) {
+        return { id: e.id, nome: e.nome, funcao: e.funcao, especialidade: (espIdx[e.especialidade_id] || {}).nome || '' };
+      });
+  };
+  return {
+    ok: true,
+    pode_editar: u.perfil === 'admin',
+    agora: plantaoAgora_(agora, tz, equipeIdx),
+    dias: ordem.map(function (k) { return dias[k]; }),
+    equipe_plantao: lista(FUNCOES_PLANTAO),
+    equipe_atendimento: lista(FUNCOES_ATENDIMENTO),
+  };
+}
+
+function soAdmin_(u) {
+  return u.perfil !== 'admin' ? { ok: false, erro: 'Só um admin mexe na escala.' } : null;
+}
+
+/** Profissional ativo e da função certa para o turno (D8). Devolve { p } ou { erro }. */
+function profissionalDoTurno_(turno, id) {
+  const p = indexar_(tabela_('equipe').linhas)[id];
+  if (!p || !ativo_(p.ativo)) return { erro: 'Escolha o profissional.' };
+  const funcoes = turno === 'Atendimento' ? FUNCOES_ATENDIMENTO : FUNCOES_PLANTAO;
+  if (funcoes.indexOf(p.funcao) < 0) {
+    return { erro: turno === 'Atendimento' ? 'Atendimento é de médico(a) ou terapeuta.'
+      : 'Plantão é de técnico(a) de enfermagem, enfermeiro(a) ou cuidador(a).' };
+  }
+  return { p: p };
+}
+
+/** A pessoa já tem linha Prevista nesse dia e turno? */
+function jaEscalado_(esc, data, turno, profissionalId) {
+  const chave = chaveDia_(data);
+  return esc.linhas.some(function (e) {
+    return e.situacao === 'Prevista' && e.turno === turno && e.profissional_id === profissionalId && chaveDia_(e.data) === chave;
+  });
+}
+
+/** Novo plantão ou atendimento (só admin). dados: { data: aaaa-MM-dd, turno, profissional_id, local?, hora_inicio?, hora_fim?, motivo? } */
+function escalaNovo_(u, dados) {
+  if (soAdmin_(u)) return soAdmin_(u);
+  const m = String(dados.data || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return { ok: false, erro: 'Escolha a data.' };
+  const data = m[3] + '/' + m[2] + '/' + m[1];
+  if (TURNOS.indexOf(dados.turno) < 0) return { ok: false, erro: 'Marque o turno.' };
+  const prof = profissionalDoTurno_(dados.turno, dados.profissional_id);
+  if (prof.erro) return { ok: false, erro: prof.erro };
+
+  const linha = { data: data, turno: dados.turno, profissional_id: prof.p.id, local: '', hora_inicio: '', hora_fim: '' };
+  if (dados.turno === 'Atendimento') {
+    if (LOCAIS.indexOf(dados.local) < 0) return { ok: false, erro: 'Marque o local (em casa ou fora).' };
+    const ini = lerHorario_(dados.hora_inicio);
+    const fim = lerHorario_(dados.hora_fim);
+    if (!ini || !fim || fim <= ini) return { ok: false, erro: 'Atendimento: informe o início e o fim (fim depois do início).' };
+    linha.local = dados.local;
+    linha.hora_inicio = ini;
+    linha.hora_fim = fim;
+  }
+  const esc = tabela_('escala');
+  if (jaEscalado_(esc, data, dados.turno, prof.p.id)) return { ok: false, erro: prof.p.nome + ' já está nesse dia e turno.' };
+  return inserirEscala_(u, esc, linha, '', String(dados.motivo || '').trim());
+}
+
+/** Troca (D9): linha nova com substitui_id + a original vira Substituída, juntas. dados: { id, profissional_id, motivo } */
+function escalaTrocar_(u, dados) {
+  if (soAdmin_(u)) return soAdmin_(u);
+  const esc = tabela_('escala');
+  const o = esc.linhas.filter(function (e) { return e.id === dados.id; })[0];
+  if (!o || o.situacao !== 'Prevista') return { ok: false, erro: 'Essa linha não está mais Prevista. Atualize a tela.' };
+  const motivo = String(dados.motivo || '').trim().slice(0, 500);
+  if (!motivo) return { ok: false, erro: 'Escreva o motivo da troca.' };
+  const prof = profissionalDoTurno_(o.turno, dados.profissional_id);
+  if (prof.erro) return { ok: false, erro: prof.erro };
+  if (prof.p.id === o.profissional_id) return { ok: false, erro: 'Escolha outra pessoa.' };
+  if (jaEscalado_(esc, o.data, o.turno, prof.p.id)) return { ok: false, erro: prof.p.nome + ' já está nesse dia e turno.' };
+
+  const r = inserirEscala_(u, esc, {
+    data: o.data, turno: o.turno, profissional_id: prof.p.id, local: o.local, hora_inicio: o.hora_inicio, hora_fim: o.hora_fim,
+  }, o.id, motivo);
+  gravarCampos_(esc, o._linha, { situacao: 'Substituída', motivo: textoLivre_(motivo), editado_por: u.usuario });
+  return r;
+}
+
+/** Cancela (ninguém veio / desmarcado). dados: { id, motivo } */
+function escalaCancelar_(u, dados) {
+  if (soAdmin_(u)) return soAdmin_(u);
+  const esc = tabela_('escala');
+  const o = esc.linhas.filter(function (e) { return e.id === dados.id; })[0];
+  if (!o || o.situacao !== 'Prevista') return { ok: false, erro: 'Essa linha não está mais Prevista. Atualize a tela.' };
+  const motivo = String(dados.motivo || '').trim().slice(0, 500);
+  if (!motivo) return { ok: false, erro: 'Escreva o motivo do cancelamento.' };
+  gravarCampos_(esc, o._linha, { situacao: 'Cancelada', motivo: textoLivre_(motivo), editado_por: u.usuario });
+  return { ok: true, id: o.id };
+}
+
+function inserirEscala_(u, esc, linha, substituiId, motivo) {
+  const agoraTxt = Utilities.formatDate(new Date(), fuso_(), 'dd/MM/yyyy HH:mm');
+  linha.id = 'ESC-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10);
+  linha.situacao = 'Prevista';
+  linha.substitui_id = substituiId;
+  linha.agenda_id = '';
+  linha.motivo = textoLivre_(String(motivo || '').slice(0, 500));
+  linha.registrado_por = u.usuario;
+  linha.registrado_em = agoraTxt;
+  linha.editado_por = u.usuario;
+  inserirLinhas_(esc, [linha]);
+  return { ok: true, id: linha.id };
+}
+
 // ---------------------------------------------------------------- leitura e gravação das abas de dados
 
 /** Lê uma aba como lista de objetos { coluna: texto }, usando o texto que aparece na célula. */
@@ -698,6 +925,7 @@ function esquecerAba_(nome) {
   if (MEMO_._cache) delete MEMO_._cache['aba_' + nome];
   if (ABAS_EM_CACHE.indexOf(nome) >= 0) CacheService.getScriptCache().remove('aba_' + nome);
   if (nome === 'prescricao' || nome === 'prescricao_horario') CacheService.getScriptCache().remove('doses_geradas');
+  if (nome === 'agenda_recorrente') CacheService.getScriptCache().remove('agenda_gerada');
 }
 
 /** Gatilho simples: editar uma aba de cadastro na planilha faz o app reler essa aba. */
