@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.5.0';
+const VERSAO = '0.5.1';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const PERFIS = ['admin', 'enfermagem', 'leitura'];
@@ -1133,6 +1133,7 @@ function onOpen() {
     .createMenu('App Saúde')
     .addItem('Cadastrar usuário ou trocar senha', 'menuCadastrarUsuario')
     .addItem('Desconectar todos os aparelhos', 'menuEncerrarSessoes')
+    .addItem('Recarregar dados no app (depois de mudanças em massa)', 'menuRecarregarApp')
     .addToUi();
 }
 
@@ -1181,6 +1182,16 @@ function menuEncerrarSessoes() {
     if (k.indexOf('sess_') === 0) props.deleteProperty(k);
   });
   SpreadsheetApp.getUi().alert('Todos os aparelhos foram desconectados.');
+}
+
+/**
+ * Esquece o que o app guardou no cache (cadastros, doses e agenda do dia). Usar depois de colar ou apagar muitas
+ * linhas de uma vez, ou de mudar a planilha por fora (o gatilho onEdit não pega tudo).
+ */
+function menuRecarregarApp() {
+  CacheService.getScriptCache().removeAll(
+    ABAS_EM_CACHE.map(function (n) { return 'aba_' + n; }).concat(['doses_geradas', 'agenda_gerada']));
+  SpreadsheetApp.getUi().alert('Pronto: o app vai reler a planilha na próxima abertura de tela.');
 }
 
 // ---------------------------------------------------------------- utilidades
