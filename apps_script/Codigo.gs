@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.3.0';
+const VERSAO = '0.4.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const PERFIS = ['admin', 'enfermagem', 'leitura'];
@@ -24,6 +24,16 @@ const TOLERANCIA_MIN = 30;      // D2: Pendente passa a "atrasada" 30 min depois
 const RETROATIVO_HORAS = 48;    // D3: enfermagem lança até 48 h para trás; mais que isso, só admin
 const ATRASO_OBS_MIN = 60;      // D4: lançado mais de 1 h depois de dado exige observação
 const FUNCOES_FORA_DA_DOSE = ['Médico(a)', 'Terapeuta'];
+
+// Histórico e correção (P11, telas.md T5)
+const HISTORICO_DIAS = 15;
+const CORRIGE_HORAS = 24;       // enfermagem corrige até 24 h depois de lançar; admin, sempre; leitura, nunca
+const DESTAQUES_SINAIS = {      // T5: valores que aparecem em destaque no histórico
+  pa_sistolica: function (n) { return n >= 130; },
+  pa_diastolica: function (n) { return n <= 70; },
+  temperatura: function (n) { return n >= 37; },
+  spo2: function (n) { return n < 92; },
+};
 
 // Velocidade: cada leitura de aba custa ~0,5 s. As abas de cadastro ficam guardadas no cache do Apps Script e são
 // relidas quando alguém as edita na planilha (onEdit) ou quando o app grava nelas; no máximo a cada CACHE_MIN.
@@ -85,10 +95,13 @@ const ACOES_ = {
   registrar_sinais: registrarSinais_,
   registrar_hidrico: registrarHidrico_,
   registrar_evacuacao: registrarEvacuacao_,
+  historico: historico_,
+  corrigir: corrigir_,
 };
 
 /** Ações que gravam: rodam uma de cada vez (trava) e no máximo uma vez por `uid`. */
-const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao'];
+const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao',
+  'corrigir'];
 
 /**
  * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
@@ -186,11 +199,7 @@ function montarHoje_(u) {
   const pacientes = tabela_('paciente').linhas.filter(function (p) { return ativo_(p.ativo); });
   const pacIdx = indexar_(pacientes);
 
-  const nomeRemedio = function (m) {
-    if (!m) return '';
-    const conc = m.concentracao_valor ? ' ' + m.concentracao_valor + ' ' + m.concentracao_unidade : '';
-    return m.nome + conc;
-  };
+  const nomeRemedio = nomeRemedio_;
 
   const doses = tabela_('administracao').linhas
     .filter(function (a) { return STATUS_DOSE.indexOf(a.status) >= 0; })
@@ -328,7 +337,7 @@ function doseEsporadica_(u, dados) {
 }
 
 /** Regras comuns a todo registro de dose: responsável válido, hora não futura, limite retroativo, atraso com motivo. */
-function validarRegistro_(u, dados, agora, tz, exigirMotivoAtraso) {
+function validarRegistro_(u, dados, agora, tz, exigirMotivoAtraso, semLimiteRetroativo) {
   const responsavel = indexar_(tabela_('equipe').linhas)[dados.responsavel_id];
   if (!responsavel || !ativo_(responsavel.ativo)) return { erro: 'Escolha quem foi o responsável.' };
 
@@ -339,7 +348,7 @@ function validarRegistro_(u, dados, agora, tz, exigirMotivoAtraso) {
     quando = Utilities.parseDate(m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5], tz, 'yyyy-MM-dd HH:mm');
   }
   if (quando - agora > 5 * 60000) return { erro: 'A hora não pode estar no futuro.' };
-  if (agora - quando > RETROATIVO_HORAS * 3600000 && u.perfil !== 'admin') {
+  if (!semLimiteRetroativo && agora - quando > RETROATIVO_HORAS * 3600000 && u.perfil !== 'admin') {
     return { erro: 'Mais de ' + RETROATIVO_HORAS + ' h atrás: só um admin pode lançar.' };
   }
   const observacao = String(dados.observacao || '').trim().slice(0, 500);
@@ -371,43 +380,62 @@ function numero_(v) {
   return isNaN(n) ? NaN : n;
 }
 
-function registrarSinais_(u, dados) {
-  const valores = {};
-  for (const c in FAIXAS_SINAIS) {
-    const n = numero_(dados[c]);
-    if (n === null) continue;
-    const f = FAIXAS_SINAIS[c];
-    if (isNaN(n) || n < f[1] || n > f[2]) return { ok: false, erro: f[0] + ': valor fora da faixa (' + f[1] + ' a ' + f[2] + ').' };
-    valores[c] = c === 'temperatura' ? Math.round(n * 10) / 10 : Math.round(n);
-  }
-  if (!Object.keys(valores).length) return { ok: false, erro: 'Preencha pelo menos uma medida.' };
-  if ((valores.pa_sistolica === undefined) !== (valores.pa_diastolica === undefined)) {
-    return { ok: false, erro: 'Pressão: preencha a sistólica e a diastólica.' };
-  }
-  if (valores.pa_sistolica !== undefined && valores.pa_sistolica <= valores.pa_diastolica) {
-    return { ok: false, erro: 'Pressão: a sistólica deve ser maior que a diastólica.' };
-  }
-  return gravarRegistro_(u, dados, 'sinais_vitais', 'SV', valores);
-}
+/**
+ * Conferem os valores próprios de cada registro. Devolvem { valores } ou { erro }.
+ * Usadas ao registrar e ao corrigir. Nos sinais, medida não preenchida vem como '' (na correção, apaga a célula).
+ */
+const CONFERIR_VALORES_ = {
+  sinais: function (dados) {
+    const valores = {};
+    let algum = false;
+    for (const c in FAIXAS_SINAIS) {
+      const n = numero_(dados[c]);
+      valores[c] = '';
+      if (n === null) continue;
+      const f = FAIXAS_SINAIS[c];
+      if (isNaN(n) || n < f[1] || n > f[2]) return { erro: f[0] + ': valor fora da faixa (' + f[1] + ' a ' + f[2] + ').' };
+      valores[c] = c === 'temperatura' ? Math.round(n * 10) / 10 : Math.round(n);
+      algum = true;
+    }
+    if (!algum) return { erro: 'Preencha pelo menos uma medida.' };
+    if ((valores.pa_sistolica === '') !== (valores.pa_diastolica === '')) {
+      return { erro: 'Pressão: preencha a sistólica e a diastólica.' };
+    }
+    if (valores.pa_sistolica !== '' && valores.pa_sistolica <= valores.pa_diastolica) {
+      return { erro: 'Pressão: a sistólica deve ser maior que a diastólica.' };
+    }
+    return { valores: valores };
+  },
+  hidrico: function (dados) {
+    if (LISTAS_REGISTRO.sentido.indexOf(dados.sentido) < 0) return { erro: 'Marque Entrada ou Saída.' };
+    if (LISTAS_REGISTRO.tipo_hidrico.indexOf(dados.tipo) < 0) return { erro: 'Escolha o tipo.' };
+    const volume = numero_(dados.volume_ml);
+    if (volume === null || isNaN(volume) || volume <= 0 || volume > 5000) return { erro: 'Volume: informe em ml (1 a 5000).' };
+    return { valores: { sentido: dados.sentido, tipo: dados.tipo, volume_ml: Math.round(volume) } };
+  },
+  evacuacao: function (dados) {
+    const bristol = numero_(dados.bristol);
+    if (bristol === null || isNaN(bristol) || bristol < 1 || bristol > 7 || bristol % 1) {
+      return { erro: 'Marque a escala de Bristol (1 a 7).' };
+    }
+    if (LISTAS_REGISTRO.quantidade.indexOf(dados.quantidade) < 0) return { erro: 'Marque a quantidade.' };
+    if (dados.cor && LISTAS_REGISTRO.cor.indexOf(dados.cor) < 0) return { erro: 'Cor inválida.' };
+    return { valores: { bristol: bristol, quantidade: dados.quantidade, cor: dados.cor || '' } };
+  },
+};
 
-function registrarHidrico_(u, dados) {
-  if (LISTAS_REGISTRO.sentido.indexOf(dados.sentido) < 0) return { ok: false, erro: 'Marque Entrada ou Saída.' };
-  if (LISTAS_REGISTRO.tipo_hidrico.indexOf(dados.tipo) < 0) return { ok: false, erro: 'Escolha o tipo.' };
-  const volume = numero_(dados.volume_ml);
-  if (volume === null || isNaN(volume) || volume <= 0 || volume > 5000) {
-    return { ok: false, erro: 'Volume: informe em ml (1 a 5000).' };
-  }
-  return gravarRegistro_(u, dados, 'hidrico', 'HID', { sentido: dados.sentido, tipo: dados.tipo, volume_ml: Math.round(volume) });
-}
+function registrarSinais_(u, dados) { return registrarTipo_(u, dados, 'sinais'); }
+function registrarHidrico_(u, dados) { return registrarTipo_(u, dados, 'hidrico'); }
+function registrarEvacuacao_(u, dados) { return registrarTipo_(u, dados, 'evacuacao'); }
 
-function registrarEvacuacao_(u, dados) {
-  const bristol = numero_(dados.bristol);
-  if (bristol === null || isNaN(bristol) || bristol < 1 || bristol > 7 || bristol % 1) {
-    return { ok: false, erro: 'Marque a escala de Bristol (1 a 7).' };
-  }
-  if (LISTAS_REGISTRO.quantidade.indexOf(dados.quantidade) < 0) return { ok: false, erro: 'Marque a quantidade.' };
-  if (dados.cor && LISTAS_REGISTRO.cor.indexOf(dados.cor) < 0) return { ok: false, erro: 'Cor inválida.' };
-  return gravarRegistro_(u, dados, 'evacuacao', 'EVA', { bristol: bristol, quantidade: dados.quantidade, cor: dados.cor || '' });
+const ABA_DO_TIPO = { dose: 'administracao', sinais: 'sinais_vitais', hidrico: 'hidrico', evacuacao: 'evacuacao' };
+const PREFIXO_DO_TIPO = { sinais: 'SV', hidrico: 'HID', evacuacao: 'EVA' };
+
+function registrarTipo_(u, dados, tipo) {
+  if (semPermissao_(u)) return semPermissao_(u);
+  const c = CONFERIR_VALORES_[tipo](dados);
+  if (c.erro) return { ok: false, erro: c.erro };
+  return gravarRegistro_(u, dados, ABA_DO_TIPO[tipo], PREFIXO_DO_TIPO[tipo], c.valores);
 }
 
 /** Parte comum: permissão, paciente, responsável, hora e log. Nada é apagado; correção vem depois (Histórico). */
@@ -437,6 +465,185 @@ function gravarRegistro_(u, dados, aba, prefixo, valores) {
 
 function semPermissao_(u) {
   return PODE_REGISTRAR.indexOf(u.perfil) < 0 ? { ok: false, erro: 'Seu perfil só pode ver, não registrar.' } : null;
+}
+
+function nomeRemedio_(m) {
+  if (!m) return '';
+  const conc = m.concentracao_valor ? ' ' + m.concentracao_valor + ' ' + m.concentracao_unidade : '';
+  return m.nome + conc;
+}
+
+// ---------------------------------------------------------------- Histórico e correção
+
+/**
+ * Últimos HISTORICO_DIAS dias de um paciente, do dia mais recente para o mais antigo; dentro do dia, por hora.
+ * Doses entram no dia em que estavam previstas (esporádicas: no dia em que foram dadas). O saldo hídrico é do dia
+ * do calendário (00h–24h). dados: { paciente_id? } — sem ele, o primeiro paciente ativo.
+ */
+function historico_(u, dados) {
+  const tz = fuso_();
+  const agora = new Date();
+  const pacientes = tabela_('paciente').linhas.filter(function (p) { return ativo_(p.ativo); });
+  const paciente = pacientes.filter(function (p) { return p.id === dados.paciente_id; })[0] || pacientes[0];
+  const resposta = { ok: true, paciente_id: paciente ? paciente.id : '', dias_mostrados: HISTORICO_DIAS, dias: [] };
+  if (!paciente) return resposta;
+
+  const desde = chaveDiaDe_(new Date(agora.getTime() - (HISTORICO_DIAS - 1) * 864e5), tz);
+  const equipe = indexar_(tabela_('equipe').linhas);
+  const meds = indexar_(tabela_('medicamento').linhas);
+  const dias = {};
+  const noDia = function (quando) {
+    const chave = chaveDiaDe_(quando, tz);
+    if (chave < desde) return null;
+    if (!dias[chave]) {
+      dias[chave] = { chave: chave, data: Utilities.formatDate(quando, tz, 'dd/MM/yyyy'),
+        doses: [], sinais: [], hidrico: [], evacuacao: [], entrada_ml: 0, saida_ml: 0, saldo_ml: 0 };
+    }
+    return dias[chave];
+  };
+  // Parte comum a todo item. `lancadoEm` = quando foi lançado (base dos 24 h); null = não se corrige por aqui.
+  const item = function (l, quando, tipo, lancadoEm) {
+    return {
+      registro: tipo, id: l.id, ordem: quando.getTime(),
+      hora: Utilities.formatDate(quando, tz, 'HH:mm'),
+      data_hora: Utilities.formatDate(quando, tz, "yyyy-MM-dd'T'HH:mm"),
+      responsavel_id: l.responsavel_id || '',
+      responsavel: (equipe[l.responsavel_id] || {}).nome || '',
+      observacao: l.observacao || '',
+      registrado_por: l.registrado_por || '', registrado_em: l.registrado_em || '', editado_por: l.editado_por || '',
+      pode_corrigir: lancadoEm !== null && podeCorrigir_(u, lancadoEm, agora, tz),
+    };
+  };
+  const ponto = function (v) { return String(v || '').replace(',', '.'); };   // "36,5" → "36.5" (campo numérico)
+
+  tabela_('administracao').linhas.forEach(function (a) {
+    if (a.paciente_id !== paciente.id || a.status === 'Cancelado' || STATUS_DOSE.indexOf(a.status) < 0) return;
+    const prevista = lerData_(a.data_hora_prevista, tz);
+    const dada = lerData_(a.data_hora, tz);
+    const pendente = a.status === 'Pendente';
+    if (pendente && (!prevista || agora - prevista <= TOLERANCIA_MIN * 60000)) return;   // ainda no prazo: está na Hoje
+    const quando = pendente ? prevista : dada || prevista;
+    if (!quando) return;
+    const dia = noDia(prevista || dada);
+    if (!dia) return;
+    const x = item(a, quando, 'dose', pendente ? null : a.editado_em || a.registrado_em);
+    x.remedio = nomeRemedio_(meds[a.medicamento_id]) || a.medicamento_id;
+    x.dose = (a.dose + ' ' + a.unidade).trim();
+    x.status = a.status;
+    x.esporadica = !a.horario_id;
+    x.prevista = prevista ? Utilities.formatDate(prevista, tz, 'HH:mm') : '';
+    x.valores = { status: pendente ? '' : a.status };
+    dia.doses.push(x);
+  });
+
+  tabela_('sinais_vitais').linhas.forEach(function (s) {
+    const quando = s.paciente_id === paciente.id && lerData_(s.data_hora, tz);
+    const dia = quando && noDia(quando);
+    if (!dia) return;
+    const x = item(s, quando, 'sinais', s.registrado_em);
+    x.valores = {};
+    x.destaques = [];
+    Object.keys(FAIXAS_SINAIS).forEach(function (c) {
+      x.valores[c] = ponto(s[c]);
+      const n = numero_(s[c]);
+      if (n !== null && !isNaN(n) && DESTAQUES_SINAIS[c] && DESTAQUES_SINAIS[c](n)) x.destaques.push(c);
+    });
+    dia.sinais.push(x);
+  });
+
+  tabela_('hidrico').linhas.forEach(function (h) {
+    const quando = h.paciente_id === paciente.id && lerData_(h.data_hora, tz);
+    const dia = quando && noDia(quando);
+    if (!dia) return;
+    const x = item(h, quando, 'hidrico', h.registrado_em);
+    x.valores = { sentido: h.sentido, tipo: h.tipo, volume_ml: ponto(h.volume_ml) };
+    const ml = numero_(h.volume_ml) || 0;
+    if (h.sentido === 'Entrada') dia.entrada_ml += ml;
+    else if (h.sentido === 'Saída') dia.saida_ml += ml;
+    dia.hidrico.push(x);
+  });
+
+  tabela_('evacuacao').linhas.forEach(function (e) {
+    const quando = e.paciente_id === paciente.id && lerData_(e.data_hora, tz);
+    const dia = quando && noDia(quando);
+    if (!dia) return;
+    const x = item(e, quando, 'evacuacao', e.registrado_em);
+    x.valores = { bristol: e.bristol, quantidade: e.quantidade, cor: e.cor || '' };
+    dia.evacuacao.push(x);
+  });
+
+  const porHora = function (a, b) { return a.ordem - b.ordem; };
+  resposta.dias = Object.keys(dias).sort().reverse().map(function (k) {
+    const d = dias[k];
+    ['doses', 'sinais', 'hidrico', 'evacuacao'].forEach(function (lista) { d[lista].sort(porHora); });
+    d.saldo_ml = d.entrada_ml - d.saida_ml;
+    return d;
+  });
+  return resposta;
+}
+
+/** Quem pode corrigir: admin sempre; enfermagem até CORRIGE_HORAS depois de lançar; leitura nunca. */
+function podeCorrigir_(u, lancadoEm, agora, tz) {
+  if (PODE_REGISTRAR.indexOf(u.perfil) < 0) return false;
+  if (u.perfil === 'admin') return true;
+  const quando = lerData_(lancadoEm, tz);
+  return !!quando && agora - quando <= CORRIGE_HORAS * 3600000;
+}
+
+/**
+ * Corrige um registro: a mesma linha é atualizada (nada é apagado) e editado_por/editado_em guardam quem corrigiu.
+ * O paciente não muda. dados: { registro: dose|sinais|hidrico|evacuacao, id, data_hora, responsavel_id, observacao,
+ *   ...valores } — "registro" e não "tipo", porque o hídrico já tem um campo tipo (Água, Urina…).
+ */
+function corrigir_(u, dados) {
+  if (semPermissao_(u)) return semPermissao_(u);
+  const aba = ABA_DO_TIPO[dados.registro];
+  if (!aba) return { ok: false, erro: 'Tipo de registro inválido.' };
+  if (!dados.data_hora) return { ok: false, erro: 'Informe a hora.' };
+  const tz = fuso_();
+  const agora = new Date();
+  const t = tabela_(aba);
+  const l = t.linhas.filter(function (x) { return x.id === dados.id; })[0];
+  if (!l) return { ok: false, erro: 'Registro não encontrado.' };
+
+  const ehDose = dados.registro === 'dose';
+  const situacoes = ['Administrado', 'Recusado', 'Não administrado'];
+  if (ehDose && situacoes.indexOf(l.status) < 0) {
+    return { ok: false, erro: 'Esta dose não se corrige por aqui (' + l.status + ').' };
+  }
+  if (!podeCorrigir_(u, ehDose ? l.editado_em || l.registrado_em : l.registrado_em, agora, tz)) {
+    return { ok: false, erro: 'Lançado há mais de ' + CORRIGE_HORAS + ' h: só um admin pode corrigir.' };
+  }
+
+  let valores;
+  if (ehDose) {
+    if (situacoes.indexOf(dados.status) < 0) return { ok: false, erro: 'Situação inválida.' };
+    valores = { status: dados.status };
+  } else {
+    const c = CONFERIR_VALORES_[dados.registro](dados);
+    if (c.erro) return { ok: false, erro: c.erro };
+    valores = c.valores;
+  }
+
+  // Manter a hora que já estava não esbarra no limite de 48 h (só mudar para uma hora antiga esbarra).
+  const antes = lerData_(l.data_hora, tz);
+  const mesmaHora = !!antes && Utilities.formatDate(antes, tz, "yyyy-MM-dd'T'HH:mm") === String(dados.data_hora).slice(0, 16);
+  const comum = validarRegistro_(u, dados, agora, tz, false, mesmaHora);
+  if (comum.erro) return { ok: false, erro: comum.erro };
+  if (ehDose && (dados.status !== 'Administrado' || !l.horario_id) && !comum.observacao) {
+    return { ok: false, erro: 'Escreva o motivo na observação.' };
+  }
+
+  const campos = Object.assign(valores, {
+    data_hora: Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
+    responsavel_id: comum.responsavel.id,
+    observacao: textoLivre_(comum.observacao),
+    editado_por: u.usuario,
+    editado_em: Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm'),
+  });
+  Object.keys(campos).forEach(function (c) { if (t.cab.indexOf(c) < 0) delete campos[c]; });   // ex.: sem editado_em
+  gravarCampos_(t, l._linha, campos);
+  return ehDose ? { ok: true, recarregar: true } : { ok: true, id: l.id };
 }
 
 // ---------------------------------------------------------------- leitura e gravação das abas de dados

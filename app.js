@@ -11,6 +11,7 @@ const CH_RESPONSAVEL = 'saudepai.responsavel';
 const CH_HOJE = 'saudepai.hoje';
 const CH_FILA = 'saudepai.fila';
 const CH_RECUSADOS = 'saudepai.recusados';
+const CH_HISTORICO = 'saudepai.historico';
 
 const $ = (id) => document.getElementById(id);
 
@@ -100,6 +101,7 @@ async function processarFila() {
   clearTimeout(reenvio);
   let ultimaTela = null;
   let recarregar = false;
+  let chegou = false;       // algo foi gravado: o Histórico aberto se atualiza
   try {
     for (;;) {
       const item = fila()[0];
@@ -116,6 +118,7 @@ async function processarFila() {
       if (!r.ok && r.sair) return; // sessão venceu: a fila espera o próximo login
       gravarJson(CH_FILA, fila().filter((x) => x.uid !== item.uid));
       if (r.ok) {
+        chegou = true;
         if (r.hoje) ultimaTela = r;           // dose: a resposta já traz a tela Hoje atualizada
         else if (r.repetido) recarregar = true;
         // sinais, hídrico, evacuação: salvo; nada a redesenhar
@@ -131,6 +134,8 @@ async function processarFila() {
   }
   if (recarregar) carregarHoje(true);
   else if (ultimaTela) receberHoje(ultimaTela);
+  if ((chegou || recarregar) && telaAtual === 'tela-historico') carregarHistorico();
+  else if (telaAtual === 'tela-historico' && !$('tela-historico').querySelector('form')) desenharHistorico();
 }
 
 window.addEventListener('online', () => { conexao.online = true; atualizarIndicador(); processarFila(); });
@@ -169,13 +174,13 @@ function el(tag, attrs = {}, ...filhos) {
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else e.setAttribute(k, v === true ? '' : v);
   }
-  for (const f of filhos.flat()) if (f !== null && f !== undefined && f !== '' && f !== false) e.append(f);
+  for (const f of filhos.flat(Infinity)) if (f !== null && f !== undefined && f !== '' && f !== false) e.append(f);
   return e;
 }
 
 /** Troca o conteúdo de um elemento, ignorando partes vazias (null/false). */
 function preencher(alvo, ...filhos) {
-  alvo.replaceChildren(...filhos.flat().filter((f) => f !== null && f !== undefined && f !== false && f !== ''));
+  alvo.replaceChildren(...filhos.flat(Infinity).filter((f) => f !== null && f !== undefined && f !== false && f !== ''));
 }
 
 /** "aaaa-MM-ddTHH:mm" do horário local, para o campo datetime-local. */
@@ -192,7 +197,7 @@ const ehAdmin = () => estado && estado.usuario.perfil === 'admin';
 const DESENHAR = {
   'tela-hoje': () => estado && desenharHoje(estado),
   'tela-registrar': () => desenharRegistrar(),
-  'tela-historico': () => desenharHistorico(),
+  'tela-historico': () => { desenharHistorico(); carregarHistorico(); },   // mostra o guardado e atualiza por trás
   'tela-escala': () => desenharEscala(),
   'tela-cadastros': () => desenharCadastros(),
   'tela-envios': () => desenharEnvios(),
@@ -263,8 +268,10 @@ $('btn-sair').addEventListener('click', async () => {
   const n = fila().length;
   if (n && !confirm(`Há ${n} registro(s) ainda não enviado(s) para a planilha. Se sair agora, eles se perdem. Sair mesmo assim?`)) return;
   try { await chamar('sair'); } catch (e) { /* sai do aparelho mesmo sem internet */ }
-  for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS]) gravarJson(ch, null);
+  for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO]) gravarJson(ch, null);
   estado = null;
+  historico = null;
+  pacienteHist = '';
   mostrarLogin();
 });
 
@@ -567,32 +574,50 @@ function campo(c) {
   return cx;
 }
 
-/** Formulário a partir da descrição. Com `acao`, grava pela fila; sem, é molde (Salvar só avisa). */
-function formulario(spec, voltar) {
+/**
+ * Formulário a partir da descrição. Com `acao`, grava pela fila; sem, é molde (Salvar só avisa).
+ * `inicial`: valores para já vir preenchido (correção). `spec.salvar(form, erro, voltar)` troca o salvar padrão.
+ */
+function formulario(spec, voltar, inicial = null) {
   const grava = !!spec.acao;
   const podeSalvar = !grava || estado.pode_registrar;
   const form = el('form', { class: 'cartao formulario', novalidate: true },
     el('div', { class: 'form-topo' },
       el('button', { class: 'btn-link', type: 'button', onclick: voltar }, '← Voltar'),
       el('h2', {}, spec.titulo)),
+    spec.nota ? el('p', { class: 'nota' }, spec.nota) : null,
     el('div', { class: 'grade' }, spec.campos.map(campo)),
     el('p', { class: 'erro', role: 'alert' }),
     podeSalvar ? el('button', { class: 'btn-grande', type: 'submit' }, 'Salvar') : null,
     !podeSalvar ? el('p', { class: 'nota centro-texto' }, 'Seu perfil só pode ver.') : null,
     !grava ? el('p', { class: 'nota centro-texto' }, 'Molde para revisar os campos — ainda não grava.') : null);
+  // Depois da sugestão de responsável de campo(), que também roda num setTimeout.
+  if (inicial) setTimeout(() => preencherForm(form, inicial));
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     if (!grava) return avisar('Molde: o salvar entra na próxima etapa.', 4);
-    salvarRegistro(spec, form, voltar);
+    const erroEl = form.querySelector('.erro');
+    const erro = (t) => { erroEl.textContent = t; erroEl.scrollIntoView({ block: 'center' }); };
+    (spec.salvar || salvarRegistro)(form, erro, voltar, spec);
   });
   return form;
 }
 
-function salvarRegistro(spec, form, voltar) {
+function preencherForm(form, valores) {
+  for (const [k, v] of Object.entries(valores)) {
+    const c = form.elements[k];
+    if (c && v !== undefined && v !== null) c.value = v;   // em grupo de botões (rádio), marca a opção
+  }
+}
+
+function dadosDoForm(form) {
   const d = {};
   for (const [k, v] of new FormData(form)) d[k] = String(v).trim();
-  const erroEl = form.querySelector('.erro');
-  const erro = (t) => { erroEl.textContent = t; erroEl.scrollIntoView({ block: 'center' }); };
+  return d;
+}
+
+function salvarRegistro(form, erro, voltar, spec) {
+  const d = dadosDoForm(form);
   if (estado.varios_pacientes && !d.paciente_id) return erro('Escolha o paciente.');
   const problema = spec.conferir(d) || (!d.responsavel_id ? 'Escolha o responsável.' : '')
     || conferirHora(d.data_hora, d.observacao, false);
@@ -734,29 +759,184 @@ function desenharCadastros() {
     'Molde. Cada cadastro terá a lista dos ativos e o botão Novo. Nada é apagado: desativar e criar outro.');
 }
 
-// ---------------------------------------------------------------- Histórico e Escala (moldes)
+// ---------------------------------------------------------------- Histórico (com correção)
+
+let historico = lerJson(CH_HISTORICO, null);   // { r, quando }: última resposta guardada no aparelho
+let filtroHist = 'Tudo';
+let pacienteHist = '';
+let pedidoHist = 0;
+
+async function carregarHistorico() {
+  const meu = ++pedidoHist;
+  const paciente = pacienteHist || (historico && historico.r.paciente_id) || '';
+  try {
+    const r = await chamar('historico', { paciente_id: paciente });
+    if (meu !== pedidoHist) return;                 // chegou outra resposta mais nova (trocou o paciente)
+    if (r.ok) {
+      historico = { r, quando: Date.now() };
+      gravarJson(CH_HISTORICO, historico);
+    } else if (!r.sair) avisar(r.erro, 6);
+  } catch (err) {
+    if (meu === pedidoHist) avisar(historico ? 'Sem conexão: mostrando o último histórico guardado.' : 'Sem conexão. Tente de novo.', 5);
+  }
+  // Não redesenha com um formulário de correção aberto.
+  if (meu === pedidoHist && telaAtual === 'tela-historico' && !$('tela-historico').querySelector('form')) desenharHistorico();
+}
+
+const FILTROS_HIST = { Tudo: null, Doses: 'dose', Sinais: 'sinais', 'Hídrico': 'hidrico', 'Evacuação': 'evacuacao' };
+
+function rotuloDia(d) {
+  const [dd, mm, aaaa] = d.data.split('/');
+  const dia = new Date(Number(aaaa), Number(mm) - 1, Number(dd));
+  const curto = `${dd}/${mm}`;
+  if (d.data === new Date().toLocaleDateString('pt-BR')) return `Hoje · ${curto}`;
+  if (d.data === new Date(Date.now() - 864e5).toLocaleDateString('pt-BR')) return `Ontem · ${curto}`;
+  return `${dia.toLocaleDateString('pt-BR', { weekday: 'long' })} · ${curto}`;
+}
 
 function desenharHistorico() {
   if (!estado) return;
-  const v = comFila(estado);
-  const feitas = v.hoje.filter((d) => d.status !== 'Pendente');
-  const filtros = ['Tudo', 'Doses', 'Sinais', 'Hídrico', 'Evacuação'];
-  preencher($('tela-historico'), 
+  const tela = $('tela-historico');
+  const r = historico && historico.r;
+  const pendentes = fila().length;
+
+  const topo = [
     el('h2', { class: 'titulo-secao' }, 'Histórico (últimos 15 dias)'),
-    el('div', { class: 'chips' }, filtros.map((f, i) => el('button', { type: 'button', class: 'chip' + (i ? '' : ' ativo') }, f))),
-    el('h3', { class: 'dia' }, `Hoje, ${v.data}`),
-    el('div', { class: 'cartao resumo-dia' },
-      el('div', {}, el('strong', {}, 'Saldo hídrico: '), '— ml (entradas − saídas)'),
-      el('div', {}, el('strong', {}, 'Evacuações: '), '—'),
-      el('div', {}, el('strong', {}, 'Sinais: '), '— (destaques fora do normal em vermelho)')),
-    el('div', { class: 'lista' }, feitas.length
-      ? feitas.map((d) => el('div', { class: 'linha-hist' }, el('span', {}, d.dada || d.prevista),
-        el('span', {}, `${ICONES[d.status] || ''} ${d.remedio} · ${d.dose}`), el('span', { class: 'nota' }, d.responsavel)))
-      : el('p', { class: 'nota' }, 'Nenhuma dose registrada hoje.')),
-    el('h3', { class: 'dia' }, 'Dias anteriores'),
-    el('p', { class: 'nota' }, 'Molde: aqui vêm os outros dias, agrupados, com o botão Corrigir para quem pode.'),
-  );
+    estado.varios_pacientes ? el('label', { class: 'campo' }, 'Paciente',
+      el('select', { onchange: (ev) => { pacienteHist = ev.target.value; historico = null; desenharHistorico(); carregarHistorico(); } },
+        estado.pacientes.map((p) => el('option', { value: p.id, selected: !!r && r.paciente_id === p.id }, p.nome)))) : null,
+    el('div', { class: 'chips' }, Object.keys(FILTROS_HIST).map((f) => el('button', {
+      type: 'button', class: 'chip' + (f === filtroHist ? ' ativo' : ''), onclick: () => { filtroHist = f; desenharHistorico(); },
+    }, f))),
+    pendentes ? el('p', { class: 'etiqueta-envio' }, `⬆ ${pendentes} registro(s) a caminho da planilha: aparecem aqui quando chegarem.`) : null,
+    el('p', { class: 'nota' }, historico ? `Atualizado às ${horaDe(historico.quando)}. ` : 'Carregando… ',
+      el('button', { class: 'btn-link', type: 'button', onclick: () => { avisar('Atualizando…', 2); carregarHistorico(); } }, 'Atualizar'),
+      estado.pode_registrar ? ' · Toque num registro com ✎ para corrigir.' : ''),
+  ];
+  if (!r) return preencher(tela, topo);
+
+  const tipo = FILTROS_HIST[filtroHist];
+  const dias = r.dias.map((d) => {
+    const itens = [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao]
+      .filter((i) => !tipo || i.registro === tipo)
+      .sort((a, b) => a.ordem - b.ordem);
+    if (!itens.length && tipo) return null;
+    return [
+      el('h3', { class: 'dia' }, rotuloDia(d)),
+      tipo ? null : resumoDia(d),
+      el('div', { class: 'lista' }, itens.map(linhaHist)),
+    ];
+  }).filter(Boolean);
+  preencher(tela, topo, dias.length ? dias : el('p', { class: 'nota' }, 'Nada registrado nesse período.'));
 }
+
+function resumoDia(d) {
+  const conta = (s) => d.doses.filter((x) => x.status === s).length;
+  const naoDadas = conta('Recusado') + conta('Não administrado');
+  const semRegistro = conta('Pendente');
+  const doses = [`${conta('Administrado')} dada(s)`, naoDadas ? `${naoDadas} não dada(s)` : '',
+    semRegistro ? `${semRegistro} sem registro` : ''].filter(Boolean).join(' · ');
+  const saldo = (d.saldo_ml > 0 ? '+' : '') + d.saldo_ml;
+  return el('div', { class: 'cartao resumo-dia' },
+    el('div', {}, el('strong', {}, 'Doses: '), d.doses.length ? doses : 'nenhuma'),
+    el('div', {}, el('strong', {}, 'Hídrico: '), d.hidrico.length
+      ? `entrou ${d.entrada_ml} ml · saiu ${d.saida_ml} ml · saldo ${saldo} ml` : 'sem lançamentos'),
+    el('div', {}, el('strong', {}, 'Evacuações: '), String(d.evacuacao.length)));
+}
+
+/** Sinais com os valores fora do normal (T5) em destaque. */
+function textoSinais(i) {
+  const v = i.valores;
+  const dest = new Set(i.destaques);
+  const partes = [];
+  const parte = (texto, alerta) => partes.push(el('span', { class: alerta ? 'destaque' : null }, texto));
+  if (v.pa_sistolica) parte(`PA ${v.pa_sistolica}/${v.pa_diastolica}`, dest.has('pa_sistolica') || dest.has('pa_diastolica'));
+  if (v.fc) parte(`FC ${v.fc}`);
+  if (v.fr) parte(`FR ${v.fr}`);
+  if (v.temperatura) parte(`T ${v.temperatura.replace('.', ',')} °C`, dest.has('temperatura'));
+  if (v.spo2) parte(`SpO₂ ${v.spo2}%`, dest.has('spo2'));
+  if (v.glicemia) parte(`Glic ${v.glicemia}`);
+  if (v.dor) parte(`Dor ${v.dor}`);
+  return partes.flatMap((p, k) => (k ? [' · ', p] : [p]));
+}
+
+function linhaHist(i) {
+  let icone;
+  let titulo;
+  let detalhe = '';
+  if (i.registro === 'dose') {
+    const pendente = i.status === 'Pendente';
+    icone = pendente ? '⚠️' : ICONES[i.status] || '';
+    titulo = `${i.remedio} · ${i.dose}`;
+    detalhe = [pendente ? 'Sem registro' : i.status, i.prevista ? `previsto ${i.prevista}` : '', i.esporadica ? 'esporádica' : '']
+      .filter(Boolean).join(' · ');
+  } else if (i.registro === 'sinais') {
+    icone = '❤️';
+    titulo = textoSinais(i);
+  } else if (i.registro === 'hidrico') {
+    icone = '💧';
+    titulo = `${i.valores.sentido}: ${i.valores.volume_ml} ml · ${i.valores.tipo}`;
+  } else {
+    icone = '🚽';
+    titulo = `Bristol ${i.valores.bristol} · ${i.valores.quantidade}` + (i.valores.cor ? ` · ${i.valores.cor}` : '');
+  }
+  const corrigindo = fila().some((f) => f.acao === 'corrigir' && f.dados.id === i.id);
+  const pode = i.pode_corrigir && estado.pode_registrar && !corrigindo;
+  return el(pode ? 'button' : 'div', {
+    class: 'linha-hist' + (pode ? ' corrigivel' : ''), type: pode ? 'button' : null,
+    onclick: pode ? () => abrirCorrecao(i) : null,
+  },
+  el('span', { class: 'hora' }, i.hora),
+  el('span', { class: 'corpo' },
+    el('span', {}, icone, ' ', titulo),
+    detalhe ? el('span', { class: 'nota' }, detalhe) : null,
+    i.responsavel ? el('span', { class: 'nota' }, i.responsavel) : null,
+    i.observacao ? el('span', { class: 'nota' }, '“' + i.observacao + '”') : null,
+    corrigindo ? el('span', { class: 'etiqueta-envio' }, '⬆ correção a caminho') : null),
+  el('span', { class: 'lapis', 'aria-hidden': 'true' }, pode ? '✎' : ''));
+}
+
+/** Correção de dose: só a situação, quem, quando e o motivo. */
+function specCorrecaoDose(i) {
+  return {
+    titulo: `${i.remedio} · ${i.dose}`,
+    conferir: (d) => (!d.status ? 'Marque a situação.'
+      : (d.status !== 'Administrado' || i.esporadica) && !d.observacao ? 'Escreva o motivo na observação.' : ''),
+    descrever: (d) => `${i.remedio} (${i.prevista || i.hora}): ${d.status}`,
+    campos: [
+      { nome: 'status', rotulo: 'Situação', tipo: 'botoes', opcoes: ['Administrado', 'Recusado', 'Não administrado'] },
+      ...RODAPE_REGISTRO,
+    ],
+  };
+}
+
+function abrirCorrecao(i) {
+  const base = i.registro === 'dose' ? specCorrecaoDose(i) : FORMULARIOS[i.registro];
+  const original = { ...i.valores, responsavel_id: i.responsavel_id, data_hora: i.data_hora, observacao: i.observacao };
+  const spec = {
+    titulo: 'Corrigir: ' + base.titulo,
+    acao: 'corrigir',
+    nota: `Lançado por ${i.registrado_por} em ${i.registrado_em}`
+      + (i.editado_por && i.editado_por !== i.registrado_por ? ` · última edição: ${i.editado_por}` : '')
+      + '. Nada é apagado: a linha é corrigida e fica guardado quem corrigiu.',
+    campos: base.campos.filter((c) => c.tipo !== 'paciente'),
+    salvar: (form, erro, voltar) => {
+      const d = dadosDoForm(form);
+      const mesmaHora = d.data_hora === i.data_hora;
+      const problema = base.conferir(d) || (!d.responsavel_id ? 'Escolha o responsável.' : '')
+        || (mesmaHora ? '' : conferirHora(d.data_hora, d.observacao, false));
+      if (problema) return erro(problema);
+      if (!Object.keys(d).some((k) => String(d[k] ?? '') !== String(original[k] ?? ''))) return erro('Nada foi alterado.');
+      enfileirar('corrigir', { ...d, registro: i.registro, id: i.id }, 'Correção — ' + base.descrever(d));
+      avisar('Correção enviada ✓', 2);
+      voltar();
+    },
+  };
+  preencher($('tela-historico'), formulario(spec, () => desenharHistorico(), original));
+  window.scrollTo(0, 0);
+}
+
+// ---------------------------------------------------------------- Escala (molde)
 
 function desenharEscala() {
   if (!estado) return;

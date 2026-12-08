@@ -270,9 +270,16 @@ select, textarea {
 .dia { font-size: 1rem; margin: 18px 0 8px; color: var(--suave); }
 .resumo-dia { display: grid; gap: 4px; margin-bottom: 10px; font-size: 0.95rem; }
 .linha-hist {
-  display: grid; grid-template-columns: 56px 1fr auto; gap: 8px; align-items: baseline;
+  display: grid; grid-template-columns: 48px 1fr 20px; gap: 8px; align-items: baseline;
   padding: 10px 12px; background: var(--cartao); border: 1px solid var(--borda); border-radius: 8px;
+  width: 100%; text-align: left; font: inherit; color: var(--texto);
 }
+.linha-hist .hora { font-weight: 600; }
+.linha-hist .corpo { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.linha-hist.corrigivel { cursor: pointer; }
+.linha-hist.corrigivel:hover { border-color: var(--primaria); }
+.linha-hist .lapis { color: var(--primaria); text-align: right; }
+.destaque { color: var(--erro); font-weight: 700; }
 .linha-escala { display: grid; gap: 2px; padding: 12px 14px; }
 .item-envio { display: grid; gap: 4px; padding: 12px 14px; }
 .item-recusado { border-color: var(--erro); }
