@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.8.0';
+const VERSAO = '0.8.1';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const COLUNAS_ACESSO_EXTRAS = ['email', 'data_nascimento'];   // para refazer a senha sozinho; criadas pelo menu se faltarem
@@ -929,7 +929,7 @@ const LISTAS_CAD_ = {
 const ROTULOS_CAD_ = {
   nome: 'Nome', data_nascimento: 'Data de nascimento', observacao: 'Observação', funcao: 'Função',
   especialidade_id: 'Especialidade', email: 'E-mail', concentracao_valor: 'Concentração',
-  concentracao_unidade: 'Unidade da concentração', por_quantidade: 'Por', por_unidade: 'Unidade', forma: 'Forma',
+  concentracao_unidade: 'Unidade de concentração', por_quantidade: 'Por', por_unidade: 'Unidade de apresentação', forma: 'Forma',
   paciente_id: 'Paciente', medicamento_id: 'Remédio', tipo: 'Tipo', dose: 'Dose', unidade: 'Unidade', via: 'Via',
   posologia: 'Orientação', horarios: 'Horários', data_inicio: 'Início', data_fim: 'Fim', profissional_id: 'Profissional',
   dia_semana: 'Dia da semana', frequencia: 'Frequência', local: 'Local', hora_inicio: 'Início', hora_fim: 'Fim',
@@ -1054,7 +1054,7 @@ function conferirCadastro_(nome, campos, antigo) {
     if (FUNCOES_ATENDIMENTO.indexOf(v.funcao) >= 0 && !v.especialidade_id) return { erro: 'Médico(a) e terapeuta: escolha a especialidade.' };
     if (FUNCOES_ATENDIMENTO.indexOf(v.funcao) < 0) v.especialidade_id = '';
   }
-  if (nome === 'medicamento' && v.concentracao_valor && !v.concentracao_unidade) return { erro: 'Escolha a unidade da concentração.' };
+  if (nome === 'medicamento' && v.concentracao_valor && !v.concentracao_unidade) return { erro: 'Escolha a unidade de concentração.' };
   if (nome === 'prescricao') {
     if (v.tipo === 'Regular' && !v.horarios) return { erro: 'Prescrição regular: informe os horários (ex.: 08:00, 20:00).' };
     if (v.tipo === 'Esporádica') v.horarios = '';

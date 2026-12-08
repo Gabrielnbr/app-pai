@@ -905,10 +905,10 @@ const CAD_UI = {
     campos: [
       { nome: 'nome', rotulo: 'Nome', exemplo: 'Ex.: Losartana', ordenar: true },
       { nome: 'concentracao_valor', rotulo: 'Concentração', tipo: 'numero', meia: true, exemplo: '50', ordenar: true },
-      { nome: 'concentracao_unidade', rotulo: 'Unidade', tipo: 'lista', meia: true, filtro: true,
+      { nome: 'concentracao_unidade', rotulo: 'Unidade de concentração', tipo: 'lista', meia: true, filtro: true,
         opcoes: (l) => nomesLista(['unidade_concentracao'], l.concentracao_unidade) },
       { nome: 'por_quantidade', rotulo: 'Por', tipo: 'numero', valor: '1', meia: true },
-      { nome: 'por_unidade', rotulo: 'Unidade', tipo: 'lista', meia: true, filtro: true,
+      { nome: 'por_unidade', rotulo: 'Unidade de apresentação', tipo: 'lista', meia: true, filtro: true,
         opcoes: (l) => nomesLista(['unidade_apresentacao'], l.por_unidade) },
       { nome: 'forma', rotulo: 'Forma', tipo: 'lista', filtro: true, ordenar: true,
         opcoes: (l) => nomesLista(['forma_farmaceutica'], l.forma),
