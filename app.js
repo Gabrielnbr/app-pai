@@ -865,7 +865,14 @@ const DIAS_SEMANA = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta'
 let cad = { dados: null, quando: 0, aba: 'medicamento', busca: '', situacao: 'Ativos', filtros: {}, ordem: {}, desc: {} };
 let pedidoCad = 0;
 
-const textoRemedio = (m) => m.nome + (m.concentracao_valor ? ` ${m.concentracao_valor} ${m.concentracao_unidade}` : '');
+/** "Losartana 50 mg" (comprimido/cápsula) · "Simeticona 75 mg/ml" · "Enoxaparina 40 mg/0,4 ml" — igual ao servidor. */
+function textoRemedio(m) {
+  let conc = m.concentracao_valor ? ` ${m.concentracao_valor} ${m.concentracao_unidade}` : '';
+  if (conc && m.por_unidade && !['comprimido', 'cápsula'].includes(m.por_unidade)) {
+    conc += '/' + (m.por_quantidade && String(m.por_quantidade) !== '1' ? m.por_quantidade + ' ' : '') + m.por_unidade;
+  }
+  return m.nome + conc;
+}
 function nomeCad(tabela, id) {
   const l = ((cad.dados && cad.dados[tabela]) || []).find((x) => x.id === id);
   if (!l) return id || '';
@@ -1091,7 +1098,8 @@ function cartaoCad(ui, l) {
       el('span', { class: 'cad-id' }, l.id + (l.ativo ? '' : ' · inativo'))),
     el('dl', {}, ui.campos.map((c) => {
       const v = mostraCampo(c, l);
-      return v && v !== titulo ? [el('dt', {}, c.rotulo), el('dd', {}, v)] : null;   // sem repetir o título
+      const repete = v === titulo || (c.nome === 'nome' && titulo.startsWith(v));   // sem repetir o título
+      return v && !repete ? [el('dt', {}, c.rotulo), el('dd', {}, v)] : null;
     })),
     el('div', { class: 'cad-acoes' },
       l.ativo ? el('button', { class: 'btn-link', type: 'button', onclick: () => abrirCadastro(l) }, '✏️ Editar') : null,

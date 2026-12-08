@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.7.1';
+const VERSAO = '0.7.2';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const COLUNAS_ACESSO_EXTRAS = ['email', 'data_nascimento'];   // para refazer a senha sozinho; criadas pelo menu se faltarem
@@ -482,11 +482,16 @@ function semPermissao_(u) {
   return PODE_REGISTRAR.indexOf(u.perfil) < 0 ? { ok: false, erro: 'Seu perfil só pode ver, não registrar.' } : null;
 }
 
+/** "Losartana 50 mg" (comprimido/cápsula) · "Simeticona 75 mg/ml" · "Enoxaparina 40 mg/0,4 ml". */
 function nomeRemedio_(m) {
   if (!m) return '';
-  const conc = m.concentracao_valor ? ' ' + m.concentracao_valor + ' ' + m.concentracao_unidade : '';
+  let conc = m.concentracao_valor ? ' ' + m.concentracao_valor + ' ' + m.concentracao_unidade : '';
+  if (conc && m.por_unidade && UNIDADES_POR_PECA_.indexOf(m.por_unidade) < 0) {
+    conc += '/' + (m.por_quantidade && String(m.por_quantidade) !== '1' ? m.por_quantidade + ' ' : '') + m.por_unidade;
+  }
   return m.nome + conc;
 }
+const UNIDADES_POR_PECA_ = ['comprimido', 'cápsula'];   // "50 mg" já diz "por comprimido"
 
 // ---------------------------------------------------------------- Histórico e correção
 
