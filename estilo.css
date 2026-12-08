@@ -112,6 +112,9 @@ input {
 
 .erro { color: var(--erro); min-height: 1.4em; margin-bottom: 0; }
 .nota { color: var(--suave); font-size: 0.95rem; }
+.ver-senha { display: flex; align-items: center; gap: 10px; font-weight: 400; }
+.ver-senha input { display: inline-block; width: 22px; height: 22px; margin: 0; }
+#login-aviso:empty { display: none; }
 
 .aviso {
   position: fixed;

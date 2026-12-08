@@ -9,9 +9,11 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.5.1';
+const VERSAO = '0.6.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
+const COLUNAS_ACESSO_EXTRAS = ['email', 'data_nascimento'];   // para refazer a senha sozinho; criadas pelo menu se faltarem
+const SENHA_MIN = 6;
 const PERFIS = ['admin', 'enfermagem', 'leitura'];
 const PODE_REGISTRAR = ['admin', 'enfermagem'];
 const SESSAO_DIAS = 30;
@@ -60,6 +62,7 @@ function doPost(e) {
   }
   try {
     if (pedido.acao === 'entrar') return json_(entrar_(pedido.dados || {}));
+    if (pedido.acao === 'refazer_senha') return json_(refazerSenha_(pedido.dados || {}));
 
     const usuario = usuarioDaSessao_(pedido.sessao);
     if (!usuario) return json_({ ok: false, erro: 'Sessão expirada. Entre de novo.', sair: true });
@@ -1079,6 +1082,50 @@ function publico_(u) {
   return { usuario: u.usuario, nome: u.nome, perfil: u.perfil };
 }
 
+/**
+ * Refazer a senha sem estar logado: e-mail + data de nascimento cadastrados na aba acesso, senha nova 2x (mín. 6).
+ * Mesmo bloqueio do login (5 erros → 15 min). As sessões abertas com a senha antiga caem.
+ * dados: { email, data_nascimento: aaaa-MM-dd, senha, senha2 }
+ */
+function refazerSenha_(dados) {
+  const email = String(dados.email || '').trim().toLowerCase();
+  const m = String(dados.data_nascimento || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const senha = String(dados.senha || '');
+  if (!email || !m) return { ok: false, erro: 'Informe o e-mail e a data de nascimento.' };
+  if (senha.length < SENHA_MIN) return { ok: false, erro: 'A senha precisa ter pelo menos ' + SENHA_MIN + ' caracteres.' };
+  if (senha !== String(dados.senha2 || '')) return { ok: false, erro: 'As duas senhas não são iguais.' };
+
+  const cache = CacheService.getScriptCache();
+  const chaveTent = 'tentr_' + email.slice(0, 200);
+  const tentativas = Number(cache.get(chaveTent) || 0);
+  if (tentativas >= MAX_TENTATIVAS) return { ok: false, erro: 'Muitas tentativas. Aguarde ' + BLOQUEIO_MIN + ' minutos.' };
+
+  const nascimento = m[1] + m[2] + m[3];
+  const achados = lerAcesso_().linhas.filter(function (u) {
+    return u.ativo && u.email && u.email === email && chaveDia_(u.data_nascimento) === nascimento;
+  });
+  if (!achados.length) {
+    cache.put(chaveTent, String(tentativas + 1), BLOQUEIO_MIN * 60);
+    return { ok: false, erro: 'E-mail ou data de nascimento não conferem com o cadastro.' };
+  }
+  if (achados.length > 1) return { ok: false, erro: 'Há mais de um usuário com esse e-mail. Peça ao admin para trocar a senha.' };
+  cache.remove(chaveTent);
+
+  const u = achados[0];
+  const trava = LockService.getScriptLock();
+  trava.waitLock(20000);
+  try {
+    const dadosAcesso = lerAcesso_();
+    const sal = Utilities.getUuid();
+    dadosAcesso.aba.getRange(u.linha, dadosAcesso.idx.senha_hash + 1).setValue(hash_(sal, senha));
+    dadosAcesso.aba.getRange(u.linha, dadosAcesso.idx.sal + 1).setValue(sal);
+    esquecerAba_(ABA_ACESSO);
+  } finally {
+    trava.releaseLock();
+  }
+  return { ok: true, usuario: u.usuario };
+}
+
 // ---------------------------------------------------------------- aba acesso
 
 function abaAcesso_() {
@@ -1106,9 +1153,13 @@ function lerAcesso_() {
     idx[c] = cab.indexOf(c);
     if (idx[c] < 0) throw new Error('A aba "acesso" não tem a coluna ' + c);
   });
+  COLUNAS_ACESSO_EXTRAS.forEach(function (c) { idx[c] = cab.indexOf(c); });   // -1 = coluna ainda não existe
+  const extra = function (v, c) { return idx[c] >= 0 ? String(v[idx[c]] == null ? '' : v[idx[c]]).trim() : ''; };
   const linhas = valores.slice(1).map(function (v, i) {
     return {
       linha: i + 2,
+      email: extra(v, 'email').toLowerCase(),
+      data_nascimento: extra(v, 'data_nascimento'),
       usuario: String(v[idx.usuario]).trim().toLowerCase(),
       nome: String(v[idx.nome]).trim(),
       perfil: String(v[idx.perfil]).trim().toLowerCase(),
@@ -1157,15 +1208,29 @@ function menuCadastrarUsuario() {
       perfil = perguntar('Perfil: admin, enfermagem ou leitura').toLowerCase();
       if (PERFIS.indexOf(perfil) < 0) return ui.alert('Perfil inválido. Use: ' + PERFIS.join(', '));
     }
-    const senha = perguntar((existente ? 'Nova senha' : 'Senha') + ' para "' + login + '" (mínimo 6 caracteres):');
-    if (senha.length < 6) return ui.alert('Senha curta demais (mínimo 6).');
+    const atual = function (v) { return v ? ' (atual: ' + v + '; vazio = manter)' : ' (opcional; vazio = sem)'; };
+    let email = perguntar('E-mail, para a pessoa refazer a senha sozinha' + atual(existente && existente.email) + ':').toLowerCase();
+    if (!email && existente) email = existente.email;
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return ui.alert('E-mail inválido.');
+    let nascimento = perguntar('Data de nascimento dd/mm/aaaa' + atual(existente && existente.data_nascimento) + ':');
+    if (!nascimento && existente) nascimento = existente.data_nascimento;
+    if (nascimento && !chaveDia_(nascimento)) return ui.alert('Data inválida: use dd/mm/aaaa.');
+    const senha = perguntar((existente ? 'Nova senha' : 'Senha') + ' para "' + login + '" (mínimo ' + SENHA_MIN + ' caracteres):');
+    if (senha.length < SENHA_MIN) return ui.alert('Senha curta demais (mínimo ' + SENHA_MIN + ').');
 
+    COLUNAS_ACESSO_EXTRAS.forEach(function (c) {      // abas antigas: cria a coluna que faltar
+      if (dados.idx[c] >= 0) return;
+      const col = dados.aba.getLastColumn() + 1;
+      dados.aba.getRange(1, col).setValue(c).setFontWeight('bold');
+      dados.idx[c] = col - 1;
+    });
     const sal = Utilities.getUuid();
     const linha = {
       usuario: login, nome: nome, perfil: perfil, ativo: true, senha_hash: hash_(sal, senha), sal: sal,
+      email: email, data_nascimento: nascimento ? "'" + nascimento : '',   // ' = texto, sem virar data
     };
     const numLinha = existente ? existente.linha : dados.aba.getLastRow() + 1;
-    COLUNAS_ACESSO.forEach(function (c) {
+    COLUNAS_ACESSO.concat(COLUNAS_ACESSO_EXTRAS).forEach(function (c) {
       dados.aba.getRange(numLinha, dados.idx[c] + 1).setValue(linha[c]);
     });
     esquecerAba_(ABA_ACESSO);

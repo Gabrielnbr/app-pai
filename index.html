@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>Saúde do Pai</title>
-  <link rel="stylesheet" href="estilo.css?v=0.5.0">
+  <link rel="stylesheet" href="estilo.css?v=0.6.0">
 </head>
 <body>
   <header class="topo">
@@ -28,8 +28,36 @@
         <label>Senha
           <input id="login-senha" name="senha" type="password" autocomplete="current-password" required>
         </label>
+        <label class="ver-senha"><input type="checkbox" data-mostra="login-senha"> Mostrar senha</label>
+        <p id="login-aviso" class="nota" role="status"></p>
         <button class="btn-grande" type="submit">Entrar</button>
         <p id="login-erro" class="erro" role="alert"></p>
+        <button id="btn-refazer" class="btn-link centro" type="button">Esqueci a senha / refazer a senha</button>
+      </form>
+    </section>
+
+    <!-- Refazer a senha: e-mail + data de nascimento do cadastro -->
+    <section id="tela-senha" hidden>
+      <form id="form-senha" class="cartao" autocomplete="off">
+        <h2>Refazer a senha</h2>
+        <p class="nota">Use o e-mail e a data de nascimento cadastrados no seu acesso.
+          Se não tiver, peça ao Gabriel para cadastrar.</p>
+        <label>E-mail
+          <input id="senha-email" type="email" autocomplete="email" autocapitalize="none" required>
+        </label>
+        <label>Data de nascimento
+          <input id="senha-nascimento" type="date" required>
+        </label>
+        <label>Nova senha (mínimo 6 caracteres)
+          <input id="senha-nova" type="password" autocomplete="new-password" minlength="6" required>
+        </label>
+        <label>Repita a nova senha
+          <input id="senha-nova2" type="password" autocomplete="new-password" minlength="6" required>
+        </label>
+        <label class="ver-senha"><input type="checkbox" data-mostra="senha-nova senha-nova2"> Mostrar senhas</label>
+        <button class="btn-grande" type="submit">Salvar nova senha</button>
+        <p id="senha-erro" class="erro" role="alert"></p>
+        <button id="btn-senha-voltar" class="btn-link centro" type="button">Voltar para entrar</button>
       </form>
     </section>
 
@@ -102,6 +130,6 @@
 
   <div id="aviso" class="aviso" hidden></div>
 
-  <script src="app.js?v=0.5.0"></script>
+  <script src="app.js?v=0.6.0"></script>
 </body>
 </html>

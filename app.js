@@ -223,14 +223,77 @@ $('conexao').addEventListener('click', () => mostrarTela('tela-envios'));
 
 // ---------------------------------------------------------------- login
 
-function mostrarLogin(mensagem = '') {
+function mostrarSo(id) {
+  for (const t of document.querySelectorAll('main > section')) t.hidden = t.id !== id;
+}
+
+function mostrarLogin(mensagem = '', aviso = '') {
   telaAtual = 'tela-hoje';
   $('quem').hidden = true;
   $('menu').hidden = true;
   $('login-erro').textContent = mensagem;
-  for (const t of document.querySelectorAll('main > section')) t.hidden = t.id !== 'tela-login';
-  $('login-usuario').focus();
+  $('login-aviso').textContent = aviso;
+  mostrarSo('tela-login');
+  ($('login-usuario').value ? $('login-senha') : $('login-usuario')).focus();
 }
+
+// "Mostrar senha": a caixinha diz quais campos alterna (data-mostra="id1 id2")
+document.addEventListener('change', (ev) => {
+  const ids = ev.target.dataset && ev.target.dataset.mostra;
+  if (!ids) return;
+  for (const id of ids.split(' ')) $(id).type = ev.target.checked ? 'text' : 'password';
+});
+
+function esconderSenhas(form) {
+  for (const c of form.querySelectorAll('[data-mostra]')) {
+    c.checked = false;
+    c.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+}
+
+// ---------------------------------------------------------------- refazer a senha
+
+$('btn-refazer').addEventListener('click', () => {
+  $('form-senha').reset();
+  esconderSenhas($('form-senha'));
+  $('senha-erro').textContent = '';
+  mostrarSo('tela-senha');
+  $('senha-email').focus();
+});
+
+$('btn-senha-voltar').addEventListener('click', () => mostrarLogin());
+
+$('form-senha').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const erro = $('senha-erro');
+  const senha = $('senha-nova').value;
+  erro.textContent = '';
+  if (senha.length < 6) { erro.textContent = 'A senha precisa ter pelo menos 6 caracteres.'; return; }
+  if (senha !== $('senha-nova2').value) { erro.textContent = 'As duas senhas não são iguais.'; return; }
+  const botao = ev.submitter || ev.target.querySelector('button[type=submit]');
+  botao.disabled = true;
+  botao.textContent = 'Salvando…';
+  try {
+    // não entra na fila: precisa da internet na hora, para dizer se deu certo
+    const r = await chamar('refazer_senha', {
+      email: $('senha-email').value.trim(),
+      data_nascimento: $('senha-nascimento').value,
+      senha,
+      senha2: $('senha-nova2').value,
+    });
+    if (!r.ok) { erro.textContent = r.erro; return; }
+    ev.target.reset();
+    esconderSenhas(ev.target);
+    $('login-usuario').value = r.usuario || '';
+    $('login-senha').value = '';
+    mostrarLogin('', 'Senha trocada. Entre com a nova senha.');
+  } catch (err) {
+    erro.textContent = 'Sem conexão com o servidor. ' + err.message;
+  } finally {
+    botao.disabled = false;
+    botao.textContent = 'Salvar nova senha';
+  }
+});
 
 function mostrarUsuario(u) {
   $('quem-nome').textContent = u.nome;
