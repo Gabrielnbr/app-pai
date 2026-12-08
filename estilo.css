@@ -7,6 +7,7 @@
   --primaria: #1f6feb;
   --primaria-texto: #ffffff;
   --erro: #c62828;
+  --ok: #2e7d32;
   --raio: 12px;
 }
 
@@ -19,6 +20,7 @@
     --borda: #2f3841;
     --primaria: #4c8dff;
     --erro: #ff6b6b;
+    --ok: #388e3c;
   }
 }
 
@@ -104,3 +106,82 @@ input {
   background: var(--texto);
   color: var(--fundo);
 }
+
+/* ---------------------------------------------------------------- tela Hoje */
+.plantao {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: var(--raio);
+  background: var(--cartao);
+  border: 1px solid var(--borda);
+  font-weight: 600;
+}
+.titulo-secao { font-size: 1.05rem; margin: 20px 0 8px; }
+.titulo-secao.alerta { color: var(--erro); }
+.lista { display: grid; gap: 10px; }
+
+.dose {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 4px 12px;
+  padding: 14px;
+  background: var(--cartao);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+}
+.dose-atrasada { border-color: var(--erro); border-width: 2px; }
+.dose-feita { opacity: 0.75; }
+.dose-hora { font-weight: 700; font-size: 1.05rem; text-align: center; }
+.dose-hora .icone { display: block; font-size: 1.4rem; }
+.dose-corpo .nota { margin: 2px 0 0; }
+.dose-botoes { grid-column: 1 / -1; display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-top: 8px; }
+.dose-botoes button {
+  min-height: 52px;
+  font-size: 1.1rem;
+  font-weight: 700;
+  border-radius: var(--raio);
+  cursor: pointer;
+}
+.btn-dei { border: 0; background: var(--ok); color: #fff; }
+.btn-naodei { border: 2px solid var(--borda); background: transparent; color: var(--texto); }
+
+.btn-secundario { margin-top: 20px; background: var(--cartao); color: var(--primaria); border: 2px solid var(--primaria); }
+.centro { display: block; margin: 12px auto 40px; }
+
+/* ---------------------------------------------------------------- formulário da dose */
+dialog {
+  width: min(520px, 94vw);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  padding: 20px;
+  background: var(--cartao);
+  color: var(--texto);
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+dialog h2 { margin-top: 0; }
+select, textarea {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 12px;
+  font: inherit;
+  font-size: 1.05rem;
+  border: 1px solid var(--borda);
+  border-radius: 8px;
+  background: var(--fundo);
+  color: var(--texto);
+}
+.opcoes { border: 0; padding: 0; margin: 0 0 14px; }
+.opcoes legend { font-weight: 600; margin-bottom: 6px; }
+.opcao {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 400;
+  margin: 0 0 8px;
+  padding: 10px;
+  border: 1px solid var(--borda);
+  border-radius: 8px;
+}
+.opcao input { width: auto; margin: 0; }
+.botoes { display: grid; grid-template-columns: 1fr 2fr; gap: 10px; align-items: center; }

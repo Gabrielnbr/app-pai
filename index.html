@@ -32,15 +32,55 @@
       </form>
     </section>
 
-    <!-- Tela inicial (provisória: só confirma quem entrou) -->
-    <section id="tela-inicio" hidden>
-      <div class="cartao">
-        <h2>Olá, <span id="inicio-nome"></span></h2>
-        <p>Perfil: <strong id="inicio-perfil"></strong></p>
-        <p class="nota">Login funcionando. As telas Hoje, Registrar, Histórico e Escala vêm nas próximas etapas.</p>
+    <!-- Hoje: doses atrasadas, doses do dia e plantão -->
+    <section id="tela-hoje" hidden>
+      <p id="plantao" class="plantao"></p>
+
+      <div id="bloco-atrasadas" hidden>
+        <h2 class="titulo-secao alerta">Atrasadas de outros dias</h2>
+        <div id="lista-atrasadas" class="lista"></div>
       </div>
+
+      <h2 class="titulo-secao">Doses de hoje <span id="hoje-data" class="nota"></span></h2>
+      <div id="lista-hoje" class="lista"></div>
+
+      <button id="btn-esporadica" class="btn-grande btn-secundario" type="button" hidden>+ Dose esporádica</button>
+      <button id="btn-atualizar" class="btn-link centro" type="button">Atualizar</button>
     </section>
   </main>
+
+  <!-- Formulário único para Dei / Não dei / Dose esporádica -->
+  <dialog id="dlg-dose">
+    <form id="form-dose">
+      <h2 id="dose-titulo"></h2>
+      <p id="dose-detalhe" class="nota"></p>
+
+      <fieldset id="dose-situacao" class="opcoes">
+        <legend>O que aconteceu</legend>
+        <label class="opcao"><input type="radio" name="situacao" value="Recusado"> Paciente recusou</label>
+        <label class="opcao"><input type="radio" name="situacao" value="Não administrado"> Não foi dado (outro motivo)</label>
+      </fieldset>
+
+      <label id="lbl-prescricao">Remédio
+        <select id="dose-prescricao"></select>
+      </label>
+      <label>Responsável
+        <select id="dose-responsavel"></select>
+      </label>
+      <label>Hora
+        <input id="dose-hora" type="datetime-local">
+      </label>
+      <label><span id="dose-obs-rotulo">Observação</span>
+        <textarea id="dose-obs" rows="2" maxlength="500"></textarea>
+      </label>
+
+      <p id="dose-erro" class="erro" role="alert"></p>
+      <div class="botoes">
+        <button id="dose-cancelar" class="btn-link" type="button">Cancelar</button>
+        <button id="dose-confirmar" class="btn-grande" type="submit">Confirmar</button>
+      </div>
+    </form>
+  </dialog>
 
   <div id="aviso" class="aviso" hidden></div>
 

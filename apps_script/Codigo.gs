@@ -9,13 +9,21 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.1.0';
+const VERSAO = '0.2.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const PERFIS = ['admin', 'enfermagem', 'leitura'];
+const PODE_REGISTRAR = ['admin', 'enfermagem'];
 const SESSAO_DIAS = 30;
 const MAX_TENTATIVAS = 5;
 const BLOQUEIO_MIN = 15;
+
+// Regras da medicação (modelo v3, decisões D2–D4)
+const STATUS_DOSE = ['Pendente', 'Administrado', 'Recusado', 'Não administrado', 'Cancelado'];
+const TOLERANCIA_MIN = 30;      // D2: Pendente passa a "atrasada" 30 min depois do previsto
+const RETROATIVO_HORAS = 48;    // D3: enfermagem lança até 48 h para trás; mais que isso, só admin
+const ATRASO_OBS_MIN = 60;      // D4: lançado mais de 1 h depois de dado exige observação
+const FUNCOES_FORA_DA_DOSE = ['Médico(a)', 'Terapeuta'];
 
 // ---------------------------------------------------------------- entrada HTTP
 
@@ -54,7 +62,345 @@ const ACOES_ = {
     PropertiesService.getScriptProperties().deleteProperty('sess_' + sessao);
     return { ok: true };
   },
+  hoje: function (u) {
+    gerarDosesDoDia_(u);
+    return montarHoje_(u);
+  },
+  registrar_dose: registrarDose_,
+  dose_esporadica: doseEsporadica_,
 };
+
+// ---------------------------------------------------------------- tela Hoje
+
+/**
+ * Cria as linhas Pendente de hoje que ainda não existem (id determinístico ADM-AAAAMMDD-PRH-NNN, então rodar
+ * de novo não duplica) e cancela as Pendentes ainda futuras cuja prescrição ou horário deixou de valer.
+ * Substitui o gatilho das 00h05: roda sempre que alguém abre a tela Hoje.
+ */
+function gerarDosesDoDia_(u) {
+  const trava = LockService.getScriptLock();
+  trava.waitLock(20000);
+  try {
+    const tz = fuso_();
+    const agora = new Date();
+    const dia = Utilities.formatDate(agora, tz, 'dd/MM/yyyy');
+    const chaveHoje = chaveDia_(dia);
+    const prescricoes = indexar_(tabela_('prescricao').linhas);
+    const horarios = tabela_('prescricao_horario').linhas;
+    const horariosIdx = indexar_(horarios);
+    const adm = tabela_('administracao');
+    const existentes = {};
+    adm.linhas.forEach(function (a) { existentes[a.id] = true; });
+
+    const valeHoje = function (h) {
+      const p = h && prescricoes[h.prescricao_id];
+      return !!(h && ativo_(h.ativo) && p && ativo_(p.ativo) && p.tipo === 'Regular' &&
+        (!p.data_inicio || chaveDia_(p.data_inicio) <= chaveHoje) &&
+        (!p.data_fim || chaveDia_(p.data_fim) >= chaveHoje));
+    };
+
+    const novas = [];
+    horarios.forEach(function (h) {
+      if (!valeHoje(h)) return;
+      const hm = lerHorario_(h.horario);
+      const id = 'ADM-' + chaveHoje + '-' + h.id;
+      if (!hm || existentes[id]) return;
+      const p = prescricoes[h.prescricao_id];
+      novas.push({
+        id: id, paciente_id: p.paciente_id, prescricao_id: p.id, horario_id: h.id, medicamento_id: p.medicamento_id,
+        data_hora_prevista: dia + ' ' + hm, dose: p.dose, unidade: p.unidade, status: 'Pendente', origem: 'Script',
+        registrado_por: u.usuario, registrado_em: Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm'),
+      });
+    });
+
+    adm.linhas.forEach(function (a) {
+      if (a.status !== 'Pendente' || a.origem !== 'Script') return;
+      const prevista = lerData_(a.data_hora_prevista, tz);
+      if (!prevista || prevista <= agora || valeHoje(horariosIdx[a.horario_id])) return;
+      gravarCampos_(adm, a._linha, {
+        status: 'Cancelado',
+        observacao: 'Prescrição alterada em ' + dia,
+        editado_por: u.usuario,
+        editado_em: Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm'),
+      });
+    });
+
+    if (novas.length) inserirLinhas_(adm, novas);
+  } finally {
+    trava.releaseLock();
+  }
+}
+
+/** Tudo o que a tela Hoje mostra, numa resposta só. */
+function montarHoje_(u) {
+  const tz = fuso_();
+  const agora = new Date();
+  const dia = Utilities.formatDate(agora, tz, 'dd/MM/yyyy');
+  const chaveHoje = chaveDia_(dia);
+  const meds = indexar_(tabela_('medicamento').linhas);
+  const prescricoes = tabela_('prescricao').linhas;
+  const prescIdx = indexar_(prescricoes);
+  const equipe = tabela_('equipe').linhas;
+  const equipeIdx = indexar_(equipe);
+  const pacientes = tabela_('paciente').linhas.filter(function (p) { return ativo_(p.ativo); });
+  const pacIdx = indexar_(pacientes);
+
+  const nomeRemedio = function (m) {
+    if (!m) return '';
+    const conc = m.concentracao_valor ? ' ' + m.concentracao_valor + ' ' + m.concentracao_unidade : '';
+    return m.nome + conc;
+  };
+
+  const doses = tabela_('administracao').linhas
+    .filter(function (a) { return STATUS_DOSE.indexOf(a.status) >= 0; })
+    .map(function (a) {
+      const prevista = lerData_(a.data_hora_prevista, tz);
+      const dada = lerData_(a.data_hora, tz);
+      const p = prescIdx[a.prescricao_id] || {};
+      const pac = pacIdx[a.paciente_id];
+      const ref = prevista || dada;
+      return {
+        id: a.id,
+        chave: ref ? Utilities.formatDate(ref, tz, 'yyyyMMdd') : '',
+        ordem: ref ? ref.getTime() : 0,
+        dados: {
+          id: a.id,
+          paciente: pac ? pac.nome : '',
+          remedio: nomeRemedio(meds[a.medicamento_id]) || a.medicamento_id,
+          dose: (a.dose + ' ' + a.unidade).trim(),
+          via: p.via || '',
+          posologia: p.posologia || '',
+          esporadica: !a.horario_id,
+          prevista: prevista ? Utilities.formatDate(prevista, tz, 'HH:mm') : '',
+          prevista_dia: prevista ? Utilities.formatDate(prevista, tz, 'dd/MM') : '',
+          dada: dada ? Utilities.formatDate(dada, tz, chaveDiaDe_(dada, tz) === chaveHoje ? 'HH:mm' : 'dd/MM HH:mm') : '',
+          status: a.status,
+          atrasada: a.status === 'Pendente' && !!prevista && agora - prevista > TOLERANCIA_MIN * 60000,
+          responsavel: (equipeIdx[a.responsavel_id] || {}).nome || '',
+          observacao: a.observacao || '',
+        },
+      };
+    });
+
+  const porHorario = function (x, y) { return x.ordem - y.ordem; };
+  const hoje = doses.filter(function (d) { return d.chave === chaveHoje && d.dados.status !== 'Cancelado'; });
+  const atrasadas = doses.filter(function (d) {
+    return d.dados.status === 'Pendente' && d.chave && d.chave < chaveHoje;
+  });
+
+  const esporadicas = prescricoes
+    .filter(function (p) {
+      return p.tipo === 'Esporádica' && ativo_(p.ativo) && pacIdx[p.paciente_id] &&
+        (!p.data_fim || chaveDia_(p.data_fim) >= chaveHoje);
+    })
+    .map(function (p) {
+      return {
+        id: p.id,
+        paciente: pacIdx[p.paciente_id].nome,
+        texto: (nomeRemedio(meds[p.medicamento_id]) || p.medicamento_id) + ' — ' + p.dose + ' ' + p.unidade +
+          (p.via ? ' · ' + p.via : ''),
+        posologia: p.posologia || '',
+      };
+    });
+
+  return {
+    ok: true,
+    usuario: publico_(u),
+    data: dia,
+    pode_registrar: PODE_REGISTRAR.indexOf(u.perfil) >= 0,
+    varios_pacientes: pacientes.length > 1,
+    plantao: plantaoAgora_(agora, tz, equipeIdx),
+    atrasadas: atrasadas.sort(porHorario).map(function (d) { return d.dados; }),
+    hoje: hoje.sort(porHorario).map(function (d) { return d.dados; }),
+    equipe: equipe
+      .filter(function (e) { return ativo_(e.ativo) && FUNCOES_FORA_DA_DOSE.indexOf(e.funcao) < 0; })
+      .map(function (e) { return { id: e.id, nome: e.nome }; }),
+    esporadicas: esporadicas,
+  };
+}
+
+/** Quem está de plantão agora (Diurno 07h–19h; Noturno 19h–07h, que pertence ao dia em que começou). */
+function plantaoAgora_(agora, tz, equipeIdx) {
+  const hora = Number(Utilities.formatDate(agora, tz, 'H'));
+  const turno = hora >= 7 && hora < 19 ? 'Diurno' : 'Noturno';
+  const inicio = hora < 7 ? new Date(agora.getTime() - 864e5) : agora;
+  const chave = Utilities.formatDate(inicio, tz, 'yyyyMMdd');
+  const pessoas = tabela_('escala').linhas
+    .filter(function (e) { return e.situacao === 'Prevista' && e.turno === turno && chaveDia_(e.data) === chave; })
+    .map(function (e) { return { id: e.profissional_id, nome: (equipeIdx[e.profissional_id] || {}).nome || e.profissional_id }; });
+  return { turno: turno, pessoas: pessoas };
+}
+
+/** Dei / Não dei numa dose Pendente. dados: { id, status, responsavel_id, data_hora?, observacao? } */
+function registrarDose_(u, dados) {
+  if (semPermissao_(u)) return semPermissao_(u);
+  if (['Administrado', 'Recusado', 'Não administrado'].indexOf(dados.status) < 0) {
+    return { ok: false, erro: 'Situação inválida.' };
+  }
+  const trava = LockService.getScriptLock();
+  trava.waitLock(20000);
+  try {
+    const tz = fuso_();
+    const agora = new Date();
+    const adm = tabela_('administracao');
+    const a = adm.linhas.filter(function (x) { return x.id === dados.id; })[0];
+    if (!a) return { ok: false, erro: 'Dose não encontrada. Atualize a tela.' };
+    if (a.status !== 'Pendente') {
+      return { ok: false, erro: 'Esta dose já foi registrada (' + a.status + '). Atualize a tela.' };
+    }
+    const comum = validarRegistro_(u, dados, agora, tz);
+    if (comum.erro) return { ok: false, erro: comum.erro };
+    if (dados.status !== 'Administrado' && !comum.observacao) {
+      return { ok: false, erro: 'Escreva o motivo (ex.: paciente recusou, vomitou).' };
+    }
+    gravarCampos_(adm, a._linha, {
+      data_hora: Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
+      status: dados.status,
+      responsavel_id: comum.responsavel.id,
+      observacao: textoLivre_(comum.observacao),
+      editado_por: u.usuario,
+      editado_em: Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm'),
+    });
+  } finally {
+    trava.releaseLock();
+  }
+  return montarHoje_(u);
+}
+
+/** Dose esporádica (se necessário): cria a linha já Administrado. dados: { prescricao_id, responsavel_id, data_hora?, observacao } */
+function doseEsporadica_(u, dados) {
+  if (semPermissao_(u)) return semPermissao_(u);
+  const trava = LockService.getScriptLock();
+  trava.waitLock(20000);
+  try {
+    const tz = fuso_();
+    const agora = new Date();
+    const p = indexar_(tabela_('prescricao').linhas)[dados.prescricao_id];
+    if (!p || p.tipo !== 'Esporádica' || !ativo_(p.ativo)) {
+      return { ok: false, erro: 'Escolha um remédio da lista.' };
+    }
+    const comum = validarRegistro_(u, dados, agora, tz);
+    if (comum.erro) return { ok: false, erro: comum.erro };
+    if (!comum.observacao) return { ok: false, erro: 'Escreva o motivo da dose (ex.: febre 38 °C, dor 6/10).' };
+    const agoraTxt = Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm');
+    inserirLinhas_(tabela_('administracao'), [{
+      id: 'ADM-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10),
+      paciente_id: p.paciente_id, prescricao_id: p.id, horario_id: '', medicamento_id: p.medicamento_id,
+      data_hora_prevista: '', data_hora: Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
+      dose: p.dose, unidade: p.unidade, status: 'Administrado', responsavel_id: comum.responsavel.id,
+      observacao: textoLivre_(comum.observacao), origem: 'Manual',
+      registrado_por: u.usuario, registrado_em: agoraTxt, editado_por: u.usuario, editado_em: agoraTxt,
+    }]);
+  } finally {
+    trava.releaseLock();
+  }
+  return montarHoje_(u);
+}
+
+/** Regras comuns a todo registro de dose: responsável válido, hora não futura, limite retroativo, atraso com motivo. */
+function validarRegistro_(u, dados, agora, tz) {
+  const responsavel = indexar_(tabela_('equipe').linhas)[dados.responsavel_id];
+  if (!responsavel || !ativo_(responsavel.ativo)) return { erro: 'Escolha quem foi o responsável.' };
+
+  let quando = agora;
+  if (dados.data_hora) {
+    const m = String(dados.data_hora).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+    if (!m) return { erro: 'Hora inválida.' };
+    quando = Utilities.parseDate(m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5], tz, 'yyyy-MM-dd HH:mm');
+  }
+  if (quando - agora > 5 * 60000) return { erro: 'A hora não pode estar no futuro.' };
+  if (agora - quando > RETROATIVO_HORAS * 3600000 && u.perfil !== 'admin') {
+    return { erro: 'Mais de ' + RETROATIVO_HORAS + ' h atrás: só um admin pode lançar.' };
+  }
+  const observacao = String(dados.observacao || '').trim().slice(0, 500);
+  if (agora - quando > ATRASO_OBS_MIN * 60000 && !observacao) {
+    return { erro: 'Lançado mais de 1 h depois: escreva o motivo do atraso na observação.' };
+  }
+  return { responsavel: responsavel, quando: quando, observacao: observacao };
+}
+
+function semPermissao_(u) {
+  return PODE_REGISTRAR.indexOf(u.perfil) < 0 ? { ok: false, erro: 'Seu perfil só pode ver, não registrar.' } : null;
+}
+
+// ---------------------------------------------------------------- leitura e gravação das abas de dados
+
+/** Lê uma aba como lista de objetos { coluna: texto }, usando o texto que aparece na célula. */
+function tabela_(nome) {
+  const aba = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(nome);
+  if (!aba) throw new Error('Falta a aba "' + nome + '" na planilha.');
+  const valores = aba.getDataRange().getDisplayValues();
+  const cab = valores[0].map(function (c) { return String(c).trim(); });
+  const linhas = [];
+  valores.slice(1).forEach(function (v, i) {
+    const o = { _linha: i + 2 };
+    cab.forEach(function (c, j) { if (c) o[c] = String(v[j] == null ? '' : v[j]).trim(); });
+    if (o.id) linhas.push(o);
+  });
+  return { aba: aba, cab: cab, linhas: linhas };
+}
+
+function indexar_(linhas) {
+  const idx = {};
+  linhas.forEach(function (l) { idx[l.id] = l; });
+  return idx;
+}
+
+/** Grava as colunas indicadas numa linha existente (célula por célula; não mexe nas outras). */
+function gravarCampos_(t, numLinha, campos) {
+  Object.keys(campos).forEach(function (c) {
+    const j = t.cab.indexOf(c);
+    if (j < 0) throw new Error('A aba "' + t.aba.getName() + '" não tem a coluna ' + c);
+    t.aba.getRange(numLinha, j + 1).setValue(campos[c]);
+  });
+}
+
+/** Acrescenta linhas no fim da aba, cada valor na coluna do mesmo nome. */
+function inserirLinhas_(t, objetos) {
+  const matriz = objetos.map(function (o) {
+    return t.cab.map(function (c) { return o[c] === undefined || o[c] === null ? '' : o[c]; });
+  });
+  t.aba.getRange(t.aba.getLastRow() + 1, 1, matriz.length, t.cab.length).setValues(matriz);
+}
+
+function fuso_() {
+  return SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+}
+
+function ativo_(v) {
+  return ['TRUE', 'VERDADEIRO', 'SIM', 'S', '1', 'Y'].indexOf(String(v).trim().toUpperCase()) >= 0;
+}
+
+/** "dd/MM/aaaa[ HH:mm[:ss]]" → "aaaaMMdd" (ou '' se não for data). */
+function chaveDia_(texto) {
+  const m = String(texto || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  return m ? m[3] + ('0' + m[2]).slice(-2) + ('0' + m[1]).slice(-2) : '';
+}
+
+function chaveDiaDe_(data, tz) {
+  return Utilities.formatDate(data, tz, 'yyyyMMdd');
+}
+
+/** "dd/MM/aaaa HH:mm[:ss]" no fuso da planilha → Date (ou null). */
+function lerData_(texto, tz) {
+  const m = String(texto || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (!m) return null;
+  const doisDig = function (n) { return ('0' + (n || '0')).slice(-2); };
+  return Utilities.parseDate(
+    m[3] + '-' + doisDig(m[2]) + '-' + doisDig(m[1]) + ' ' + doisDig(m[4]) + ':' + doisDig(m[5]) + ':' + doisDig(m[6]),
+    tz, 'yyyy-MM-dd HH:mm:ss');
+}
+
+/** "8:00" / "08:00" / "08:00:00" → "08:00" (ou null). */
+function lerHorario_(texto) {
+  const m = String(texto || '').match(/^(\d{1,2}):(\d{2})/);
+  return m ? ('0' + m[1]).slice(-2) + ':' + m[2] : null;
+}
+
+/** Texto digitado pela pessoa: impede que vire fórmula na planilha. */
+function textoLivre_(s) {
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
 
 // ---------------------------------------------------------------- login e sessão
 
