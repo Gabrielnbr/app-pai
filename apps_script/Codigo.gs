@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.2.2';
+const VERSAO = '0.3.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const PERFIS = ['admin', 'enfermagem', 'leitura'];
@@ -82,10 +82,13 @@ const ACOES_ = {
   },
   registrar_dose: registrarDose_,
   dose_esporadica: doseEsporadica_,
+  registrar_sinais: registrarSinais_,
+  registrar_hidrico: registrarHidrico_,
+  registrar_evacuacao: registrarEvacuacao_,
 };
 
 /** Ações que gravam: rodam uma de cada vez (trava) e no máximo uma vez por `uid`. */
-const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica'];
+const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao'];
 
 /**
  * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
@@ -325,7 +328,7 @@ function doseEsporadica_(u, dados) {
 }
 
 /** Regras comuns a todo registro de dose: responsável válido, hora não futura, limite retroativo, atraso com motivo. */
-function validarRegistro_(u, dados, agora, tz) {
+function validarRegistro_(u, dados, agora, tz, exigirMotivoAtraso) {
   const responsavel = indexar_(tabela_('equipe').linhas)[dados.responsavel_id];
   if (!responsavel || !ativo_(responsavel.ativo)) return { erro: 'Escolha quem foi o responsável.' };
 
@@ -340,10 +343,96 @@ function validarRegistro_(u, dados, agora, tz) {
     return { erro: 'Mais de ' + RETROATIVO_HORAS + ' h atrás: só um admin pode lançar.' };
   }
   const observacao = String(dados.observacao || '').trim().slice(0, 500);
-  if (agora - quando > ATRASO_OBS_MIN * 60000 && !observacao) {
+  if (exigirMotivoAtraso !== false && agora - quando > ATRASO_OBS_MIN * 60000 && !observacao) {
     return { erro: 'Lançado mais de 1 h depois: escreva o motivo do atraso na observação.' };
   }
   return { responsavel: responsavel, quando: quando, observacao: observacao };
+}
+
+// ---------------------------------------------------------------- Registrar: sinais vitais, hídrico, evacuação
+
+/** Faixas aceitas (fora disso é quase certamente erro de digitação). */
+const FAIXAS_SINAIS = {
+  pa_sistolica: ['PA sistólica', 50, 260], pa_diastolica: ['PA diastólica', 20, 160], fc: ['Freq. cardíaca', 20, 250],
+  fr: ['Freq. respiratória', 4, 60], temperatura: ['Temperatura', 30, 43], spo2: ['Saturação', 50, 100],
+  glicemia: ['Glicemia', 10, 700], dor: ['Dor', 0, 10],
+};
+const LISTAS_REGISTRO = {
+  sentido: ['Entrada', 'Saída'],
+  tipo_hidrico: ['Água', 'Suco', 'Leite', 'Sopa/Alimento líquido', 'Soro/Hidratação EV', 'Dieta enteral', 'Urina', 'Vômito',
+    'Drenagem', 'Outro'],
+  quantidade: ['Pequena', 'Média', 'Grande'],
+  cor: ['Marrom', 'Amarelada', 'Esverdeada', 'Escura/Preta', 'Clara/Esbranquiçada', 'Com sangue'],
+};
+
+function numero_(v) {
+  if (v === '' || v === null || v === undefined) return null;
+  const n = Number(String(v).trim().replace(',', '.'));
+  return isNaN(n) ? NaN : n;
+}
+
+function registrarSinais_(u, dados) {
+  const valores = {};
+  for (const c in FAIXAS_SINAIS) {
+    const n = numero_(dados[c]);
+    if (n === null) continue;
+    const f = FAIXAS_SINAIS[c];
+    if (isNaN(n) || n < f[1] || n > f[2]) return { ok: false, erro: f[0] + ': valor fora da faixa (' + f[1] + ' a ' + f[2] + ').' };
+    valores[c] = c === 'temperatura' ? Math.round(n * 10) / 10 : Math.round(n);
+  }
+  if (!Object.keys(valores).length) return { ok: false, erro: 'Preencha pelo menos uma medida.' };
+  if ((valores.pa_sistolica === undefined) !== (valores.pa_diastolica === undefined)) {
+    return { ok: false, erro: 'Pressão: preencha a sistólica e a diastólica.' };
+  }
+  if (valores.pa_sistolica !== undefined && valores.pa_sistolica <= valores.pa_diastolica) {
+    return { ok: false, erro: 'Pressão: a sistólica deve ser maior que a diastólica.' };
+  }
+  return gravarRegistro_(u, dados, 'sinais_vitais', 'SV', valores);
+}
+
+function registrarHidrico_(u, dados) {
+  if (LISTAS_REGISTRO.sentido.indexOf(dados.sentido) < 0) return { ok: false, erro: 'Marque Entrada ou Saída.' };
+  if (LISTAS_REGISTRO.tipo_hidrico.indexOf(dados.tipo) < 0) return { ok: false, erro: 'Escolha o tipo.' };
+  const volume = numero_(dados.volume_ml);
+  if (volume === null || isNaN(volume) || volume <= 0 || volume > 5000) {
+    return { ok: false, erro: 'Volume: informe em ml (1 a 5000).' };
+  }
+  return gravarRegistro_(u, dados, 'hidrico', 'HID', { sentido: dados.sentido, tipo: dados.tipo, volume_ml: Math.round(volume) });
+}
+
+function registrarEvacuacao_(u, dados) {
+  const bristol = numero_(dados.bristol);
+  if (bristol === null || isNaN(bristol) || bristol < 1 || bristol > 7 || bristol % 1) {
+    return { ok: false, erro: 'Marque a escala de Bristol (1 a 7).' };
+  }
+  if (LISTAS_REGISTRO.quantidade.indexOf(dados.quantidade) < 0) return { ok: false, erro: 'Marque a quantidade.' };
+  if (dados.cor && LISTAS_REGISTRO.cor.indexOf(dados.cor) < 0) return { ok: false, erro: 'Cor inválida.' };
+  return gravarRegistro_(u, dados, 'evacuacao', 'EVA', { bristol: bristol, quantidade: dados.quantidade, cor: dados.cor || '' });
+}
+
+/** Parte comum: permissão, paciente, responsável, hora e log. Nada é apagado; correção vem depois (Histórico). */
+function gravarRegistro_(u, dados, aba, prefixo, valores) {
+  if (semPermissao_(u)) return semPermissao_(u);
+  const pacientes = tabela_('paciente').linhas.filter(function (p) { return ativo_(p.ativo); });
+  let paciente = pacientes.filter(function (p) { return p.id === dados.paciente_id; })[0];
+  if (!paciente && !dados.paciente_id && pacientes.length === 1) paciente = pacientes[0];
+  if (!paciente) return { ok: false, erro: 'Escolha o paciente.' };
+
+  const tz = fuso_();
+  const agora = new Date();
+  const comum = validarRegistro_(u, dados, agora, tz, false);
+  if (comum.erro) return { ok: false, erro: comum.erro };
+
+  const id = prefixo + '-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10);
+  const agoraTxt = Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm');
+  const linha = {
+    id: id, paciente_id: paciente.id, data_hora: Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
+    responsavel_id: comum.responsavel.id, observacao: textoLivre_(comum.observacao),
+    registrado_por: u.usuario, registrado_em: agoraTxt, editado_por: u.usuario, editado_em: agoraTxt,
+  };
+  Object.keys(valores).forEach(function (k) { linha[k] = valores[k]; });
+  inserirLinhas_(tabela_(aba), [linha]);
+  return { ok: true, id: id };
 }
 
 function semPermissao_(u) {

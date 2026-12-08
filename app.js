@@ -116,7 +116,7 @@ async function processarFila() {
       if (!r.ok && r.sair) return; // sessão venceu: a fila espera o próximo login
       gravarJson(CH_FILA, fila().filter((x) => x.uid !== item.uid));
       if (r.ok && r.hoje) ultimaTela = r;
-      else if (r.ok) recarregar = true;
+      else if (r.ok && r.repetido) recarregar = true;
       else {
         gravarJson(CH_RECUSADOS, [...recusados(), { ...item, erro: r.erro, quando: Date.now() }]);
         avisar('Um registro NÃO foi salvo: ' + r.erro + ' (veja em Envios)', 10);
@@ -426,13 +426,13 @@ $('dose-prescricao').addEventListener('change', () => {
 });
 
 /** As mesmas regras do servidor, para avisar na hora (o servidor confere de novo). */
-function conferirHora(dataHora, observacao) {
+function conferirHora(dataHora, observacao, exigirMotivoAtraso = true) {
   const quando = new Date(dataHora);
   if (isNaN(quando)) return 'Hora inválida.';
   const atraso = Date.now() - quando.getTime();
   if (atraso < -5 * 60000) return 'A hora não pode estar no futuro.';
   if (atraso > 48 * 3600000 && !ehAdmin()) return 'Mais de 48 h atrás: só um admin pode lançar.';
-  if (atraso > 3600000 && !observacao) return 'Mais de 1 h atrás: escreva o motivo do atraso na observação.';
+  if (exigirMotivoAtraso && atraso > 3600000 && !observacao) return 'Mais de 1 h atrás: escreva o motivo do atraso na observação.';
   return '';
 }
 
@@ -565,15 +565,77 @@ function campo(c) {
   return cx;
 }
 
-/** Formulário de molde: mostra os campos; "Salvar" ainda não grava. */
-function formularioMolde(titulo, campos, voltar) {
-  return el('form', { class: 'cartao formulario', onsubmit: (ev) => { ev.preventDefault(); avisar('Molde: o salvar entra na próxima etapa.', 4); } },
+/** Formulário a partir da descrição. Com `acao`, grava pela fila; sem, é molde (Salvar só avisa). */
+function formulario(spec, voltar) {
+  const grava = !!spec.acao;
+  const podeSalvar = !grava || estado.pode_registrar;
+  const form = el('form', { class: 'cartao formulario', novalidate: true },
     el('div', { class: 'form-topo' },
       el('button', { class: 'btn-link', type: 'button', onclick: voltar }, '← Voltar'),
-      el('h2', {}, titulo)),
-    el('div', { class: 'grade' }, campos.map(campo)),
-    el('button', { class: 'btn-grande', type: 'submit' }, 'Salvar'),
-    el('p', { class: 'nota centro-texto' }, 'Molde para revisar os campos — ainda não grava.'));
+      el('h2', {}, spec.titulo)),
+    el('div', { class: 'grade' }, spec.campos.map(campo)),
+    el('p', { class: 'erro', role: 'alert' }),
+    podeSalvar ? el('button', { class: 'btn-grande', type: 'submit' }, 'Salvar') : null,
+    !podeSalvar ? el('p', { class: 'nota centro-texto' }, 'Seu perfil só pode ver.') : null,
+    !grava ? el('p', { class: 'nota centro-texto' }, 'Molde para revisar os campos — ainda não grava.') : null);
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    if (!grava) return avisar('Molde: o salvar entra na próxima etapa.', 4);
+    salvarRegistro(spec, form, voltar);
+  });
+  return form;
+}
+
+function salvarRegistro(spec, form, voltar) {
+  const d = {};
+  for (const [k, v] of new FormData(form)) d[k] = String(v).trim();
+  const erroEl = form.querySelector('.erro');
+  const erro = (t) => { erroEl.textContent = t; erroEl.scrollIntoView({ block: 'center' }); };
+  if (estado.varios_pacientes && !d.paciente_id) return erro('Escolha o paciente.');
+  const problema = spec.conferir(d) || (!d.responsavel_id ? 'Escolha o responsável.' : '')
+    || conferirHora(d.data_hora, d.observacao, false);
+  if (problema) return erro(problema);
+
+  const pac = estado.varios_pacientes ? ` (${(estado.pacientes.find((p) => p.id === d.paciente_id) || {}).nome || ''})` : '';
+  gravarTexto(CH_RESPONSAVEL, d.responsavel_id);
+  enfileirar(spec.acao, d, spec.descrever(d) + pac);
+  avisar('Registrado ✓', 2);
+  voltar();
+}
+
+const vazio = (v) => v === undefined || v === null || v === '';
+const num = (v) => Number(String(v).replace(',', '.'));
+
+const FAIXAS_SINAIS = {
+  pa_sistolica: ['PA sistólica', 50, 260], pa_diastolica: ['PA diastólica', 20, 160], fc: ['Freq. cardíaca', 20, 250],
+  fr: ['Freq. respiratória', 4, 60], temperatura: ['Temperatura', 30, 43], spo2: ['Saturação', 50, 100],
+  glicemia: ['Glicemia', 10, 700], dor: ['Dor', 0, 10],
+};
+
+function conferirSinais(d) {
+  let algum = false;
+  for (const [c, [rotulo, min, max]] of Object.entries(FAIXAS_SINAIS)) {
+    if (vazio(d[c])) continue;
+    const n = num(d[c]);
+    if (isNaN(n) || n < min || n > max) return `${rotulo}: valor fora da faixa (${min} a ${max}).`;
+    algum = true;
+  }
+  if (!algum) return 'Preencha pelo menos uma medida.';
+  if (vazio(d.pa_sistolica) !== vazio(d.pa_diastolica)) return 'Pressão: preencha a sistólica e a diastólica.';
+  if (!vazio(d.pa_sistolica) && num(d.pa_sistolica) <= num(d.pa_diastolica)) return 'Pressão: a sistólica deve ser maior que a diastólica.';
+  return '';
+}
+
+function descreverSinais(d) {
+  const partes = [];
+  if (!vazio(d.pa_sistolica)) partes.push(`PA ${d.pa_sistolica}/${d.pa_diastolica}`);
+  if (!vazio(d.fc)) partes.push(`FC ${d.fc}`);
+  if (!vazio(d.fr)) partes.push(`FR ${d.fr}`);
+  if (!vazio(d.temperatura)) partes.push(`T ${String(d.temperatura).replace('.', ',')} °C`);
+  if (!vazio(d.spo2)) partes.push(`SpO₂ ${d.spo2}%`);
+  if (!vazio(d.glicemia)) partes.push(`Glic ${d.glicemia}`);
+  if (!vazio(d.dor)) partes.push(`Dor ${d.dor}`);
+  return 'Sinais vitais: ' + partes.join(' · ');
 }
 
 const RODAPE_REGISTRO = [
@@ -583,7 +645,7 @@ const RODAPE_REGISTRO = [
 ];
 
 const FORMULARIOS = {
-  sinais: { titulo: 'Sinais vitais', icone: '❤️', campos: [
+  sinais: { titulo: 'Sinais vitais', icone: '❤️', acao: 'registrar_sinais', conferir: conferirSinais, descrever: descreverSinais, campos: [
     { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'paciente' },
     { nome: 'pa_sistolica', rotulo: 'PA sistólica', tipo: 'numero', unidade: 'mmHg', meia: true },
     { nome: 'pa_diastolica', rotulo: 'PA diastólica', tipo: 'numero', unidade: 'mmHg', meia: true },
@@ -595,14 +657,21 @@ const FORMULARIOS = {
     { nome: 'dor', rotulo: 'Dor (0 a 10)', tipo: 'botoes', opcoes: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'] },
     ...RODAPE_REGISTRO,
   ] },
-  hidrico: { titulo: 'Balanço hídrico', icone: '💧', campos: [
+  hidrico: { titulo: 'Balanço hídrico', icone: '💧', acao: 'registrar_hidrico',
+    conferir: (d) => (!d.sentido ? 'Marque Entrada ou Saída.' : !d.tipo ? 'Escolha o tipo.'
+      : (vazio(d.volume_ml) || !(num(d.volume_ml) > 0 && num(d.volume_ml) <= 5000)) ? 'Volume: informe em ml (1 a 5000).' : ''),
+    descrever: (d) => `Hídrico: ${d.sentido} ${d.volume_ml} ml (${d.tipo})`,
+    campos: [
     { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'paciente' },
     { nome: 'sentido', rotulo: 'Entrada ou saída', tipo: 'botoes', opcoes: ['Entrada', 'Saída'] },
     { nome: 'tipo', rotulo: 'Tipo', tipo: 'lista', opcoes: LISTAS.tipoHidrico, meia: true },
     { nome: 'volume_ml', rotulo: 'Volume', tipo: 'numero', unidade: 'ml', meia: true },
     ...RODAPE_REGISTRO,
   ] },
-  evacuacao: { titulo: 'Evacuação', icone: '🚽', campos: [
+  evacuacao: { titulo: 'Evacuação', icone: '🚽', acao: 'registrar_evacuacao',
+    conferir: (d) => (!d.bristol ? 'Marque a escala de Bristol (1 a 7).' : !d.quantidade ? 'Marque a quantidade.' : ''),
+    descrever: (d) => `Evacuação: Bristol ${d.bristol} · ${d.quantidade}` + (d.cor ? ` · ${d.cor}` : ''),
+    campos: [
     { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'paciente' },
     { nome: 'bristol', rotulo: 'Escala de Bristol', tipo: 'botoes', opcoes: ['1', '2', '3', '4', '5', '6', '7'],
       ajuda: '1 = bolinhas duras · 4 = normal · 7 = líquida' },
@@ -639,13 +708,13 @@ const FORMULARIOS = {
   ] },
 };
 
-// ---------------------------------------------------------------- Registrar, Cadastros (moldes)
+// ---------------------------------------------------------------- Registrar e Cadastros (cadastros ainda são moldes)
 
 function menuDeBotoes(tela, titulo, chaves, nota) {
   preencher($(tela), 
     el('h2', { class: 'titulo-secao' }, titulo),
     el('div', { class: 'grade-botoes' }, chaves.map((k) => el('button', { class: 'botao-tela', type: 'button',
-      onclick: () => preencher($(tela), formularioMolde(FORMULARIOS[k].titulo, FORMULARIOS[k].campos, () => DESENHAR[tela]())) },
+      onclick: () => { preencher($(tela), formulario(FORMULARIOS[k], () => DESENHAR[tela]())); window.scrollTo(0, 0); } },
     el('span', { class: 'icone' }, FORMULARIOS[k].icone), FORMULARIOS[k].titulo))),
     nota ? el('p', { class: 'nota' }, nota) : null,
   );
