@@ -1,7 +1,7 @@
 'use strict';
 
 // URL da implantação "App da Web" do Apps Script da planilha (termina em /exec).
-const API_URL = 'COLE_AQUI_A_URL_DO_APPS_SCRIPT';
+const API_URL = 'https://script.google.com/macros/s/AKfycbwusPKwehmZHspB8FGywRpucv6mZGKdxtUoqbhUTZeIZA9L1bJ2MeYp3v-p_i1CJtNPqg/exec';
 
 const CHAVE_SESSAO = 'saudepai.sessao';
 const $ = (id) => document.getElementById(id);
