@@ -11,13 +11,14 @@
   <header class="topo">
     <h1>Saúde do Pai</h1>
     <div id="quem" class="quem" hidden>
-      <span id="quem-nome"></span>
+      <button id="conexao" class="conexao" type="button" title="Envios e conexão"></button>
+      <span id="quem-nome" class="quem-nome"></span>
       <button id="btn-sair" class="btn-link" type="button">Sair</button>
     </div>
   </header>
 
   <main>
-    <!-- Tela de login -->
+    <!-- Login -->
     <section id="tela-login" hidden>
       <form id="form-login" class="cartao" autocomplete="on">
         <h2>Entrar</h2>
@@ -45,9 +46,26 @@
       <div id="lista-hoje" class="lista"></div>
 
       <button id="btn-esporadica" class="btn-grande btn-secundario" type="button" hidden>+ Dose esporádica</button>
-      <button id="btn-atualizar" class="btn-link centro" type="button">Atualizar</button>
+      <p class="nota centro-texto"><span id="hoje-atualizado"></span>
+        <button id="btn-atualizar" class="btn-link" type="button">Atualizar</button></p>
     </section>
+
+    <!-- As telas abaixo são montadas pelo app.js -->
+    <section id="tela-registrar" hidden></section>
+    <section id="tela-historico" hidden></section>
+    <section id="tela-escala" hidden></section>
+    <section id="tela-cadastros" hidden></section>
+    <section id="tela-envios" hidden></section>
   </main>
+
+  <!-- Menu de baixo -->
+  <nav id="menu" class="menu" hidden>
+    <button type="button" data-tela="tela-hoje"><span>💊</span>Hoje</button>
+    <button type="button" data-tela="tela-registrar"><span>✍️</span>Registrar</button>
+    <button type="button" data-tela="tela-historico"><span>📋</span>Histórico</button>
+    <button type="button" data-tela="tela-escala"><span>📅</span>Escala</button>
+    <button type="button" data-tela="tela-cadastros" data-admin><span>⚙️</span>Cadastros</button>
+  </nav>
 
   <!-- Formulário único para Dei / Não dei / Dose esporádica -->
   <dialog id="dlg-dose">

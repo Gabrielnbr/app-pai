@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.2.1';
+const VERSAO = '0.2.2';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const PERFIS = ['admin', 'enfermagem', 'leitura'];
@@ -55,7 +55,7 @@ function doPost(e) {
 
     const acao = ACOES_[pedido.acao];
     if (!acao) return json_({ ok: false, erro: 'Ação desconhecida.' });
-    return json_(acao(usuario, pedido.dados || {}, pedido.sessao));
+    return json_(executarUmaVez_(acao, usuario, pedido.dados || {}, pedido.sessao, pedido.acao));
   } catch (err) {
     console.error(err);
     return json_({ ok: false, erro: 'Erro no servidor: ' + (err.message || err) });
@@ -83,6 +83,30 @@ const ACOES_ = {
   registrar_dose: registrarDose_,
   dose_esporadica: doseEsporadica_,
 };
+
+/** Ações que gravam: rodam uma de cada vez (trava) e no máximo uma vez por `uid`. */
+const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica'];
+
+/**
+ * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
+ * últimas 6 h, não grava de novo e responde { ok: true, repetido: true }.
+ */
+function executarUmaVez_(acao, usuario, dados, sessao, nomeAcao) {
+  if (ACOES_QUE_GRAVAM.indexOf(nomeAcao) < 0) return acao(usuario, dados, sessao);
+  const uid = typeof dados.uid === 'string' && /^[\w-]{8,64}$/.test(dados.uid) ? dados.uid : null;
+  const cache = CacheService.getScriptCache();
+  const trava = LockService.getScriptLock();
+  trava.waitLock(20000);
+  let r;
+  try {
+    if (uid && cache.get('uid_' + uid)) return { ok: true, repetido: true };
+    r = acao(usuario, dados, sessao);
+    if (uid && r && r.ok) cache.put('uid_' + uid, '1', 6 * 3600);
+  } finally {
+    trava.releaseLock();
+  }
+  return r && r.ok && r.recarregar ? montarHoje_(usuario) : r;
+}
 
 // ---------------------------------------------------------------- tela Hoje
 
@@ -223,6 +247,7 @@ function montarHoje_(u) {
     data: dia,
     pode_registrar: PODE_REGISTRAR.indexOf(u.perfil) >= 0,
     varios_pacientes: pacientes.length > 1,
+    pacientes: pacientes.map(function (p) { return { id: p.id, nome: p.nome }; }),
     plantao: plantaoAgora_(agora, tz, equipeIdx),
     atrasadas: atrasadas.sort(porHorario).map(function (d) { return d.dados; }),
     hoje: hoje.sort(porHorario).map(function (d) { return d.dados; }),
@@ -251,64 +276,52 @@ function registrarDose_(u, dados) {
   if (['Administrado', 'Recusado', 'Não administrado'].indexOf(dados.status) < 0) {
     return { ok: false, erro: 'Situação inválida.' };
   }
-  const trava = LockService.getScriptLock();
-  trava.waitLock(20000);
-  try {
-    const tz = fuso_();
-    const agora = new Date();
-    const adm = tabela_('administracao');
-    const a = adm.linhas.filter(function (x) { return x.id === dados.id; })[0];
-    if (!a) return { ok: false, erro: 'Dose não encontrada. Atualize a tela.' };
-    if (a.status !== 'Pendente') {
-      return { ok: false, erro: 'Esta dose já foi registrada (' + a.status + '). Atualize a tela.' };
-    }
-    const comum = validarRegistro_(u, dados, agora, tz);
-    if (comum.erro) return { ok: false, erro: comum.erro };
-    if (dados.status !== 'Administrado' && !comum.observacao) {
-      return { ok: false, erro: 'Escreva o motivo (ex.: paciente recusou, vomitou).' };
-    }
-    gravarCampos_(adm, a._linha, {
-      data_hora: Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
-      status: dados.status,
-      responsavel_id: comum.responsavel.id,
-      observacao: textoLivre_(comum.observacao),
-      editado_por: u.usuario,
-      editado_em: Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm'),
-    });
-  } finally {
-    trava.releaseLock();
+  const tz = fuso_();
+  const agora = new Date();
+  const adm = tabela_('administracao');
+  const a = adm.linhas.filter(function (x) { return x.id === dados.id; })[0];
+  if (!a) return { ok: false, erro: 'Dose não encontrada. Atualize a tela.' };
+  if (a.status !== 'Pendente') {
+    return { ok: false, erro: 'Esta dose já foi registrada (' + a.status + '). Atualize a tela.' };
   }
-  return montarHoje_(u);
+  const comum = validarRegistro_(u, dados, agora, tz);
+  if (comum.erro) return { ok: false, erro: comum.erro };
+  if (dados.status !== 'Administrado' && !comum.observacao) {
+    return { ok: false, erro: 'Escreva o motivo (ex.: paciente recusou, vomitou).' };
+  }
+  gravarCampos_(adm, a._linha, {
+    data_hora: Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
+    status: dados.status,
+    responsavel_id: comum.responsavel.id,
+    observacao: textoLivre_(comum.observacao),
+    editado_por: u.usuario,
+    editado_em: Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm'),
+  });
+  return { ok: true, recarregar: true };
 }
 
 /** Dose esporádica (se necessário): cria a linha já Administrado. dados: { prescricao_id, responsavel_id, data_hora?, observacao } */
 function doseEsporadica_(u, dados) {
   if (semPermissao_(u)) return semPermissao_(u);
-  const trava = LockService.getScriptLock();
-  trava.waitLock(20000);
-  try {
-    const tz = fuso_();
-    const agora = new Date();
-    const p = indexar_(tabela_('prescricao').linhas)[dados.prescricao_id];
-    if (!p || p.tipo !== 'Esporádica' || !ativo_(p.ativo)) {
-      return { ok: false, erro: 'Escolha um remédio da lista.' };
-    }
-    const comum = validarRegistro_(u, dados, agora, tz);
-    if (comum.erro) return { ok: false, erro: comum.erro };
-    if (!comum.observacao) return { ok: false, erro: 'Escreva o motivo da dose (ex.: febre 38 °C, dor 6/10).' };
-    const agoraTxt = Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm');
-    inserirLinhas_(tabela_('administracao'), [{
-      id: 'ADM-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10),
-      paciente_id: p.paciente_id, prescricao_id: p.id, horario_id: '', medicamento_id: p.medicamento_id,
-      data_hora_prevista: '', data_hora: Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
-      dose: p.dose, unidade: p.unidade, status: 'Administrado', responsavel_id: comum.responsavel.id,
-      observacao: textoLivre_(comum.observacao), origem: 'Manual',
-      registrado_por: u.usuario, registrado_em: agoraTxt, editado_por: u.usuario, editado_em: agoraTxt,
-    }]);
-  } finally {
-    trava.releaseLock();
+  const tz = fuso_();
+  const agora = new Date();
+  const p = indexar_(tabela_('prescricao').linhas)[dados.prescricao_id];
+  if (!p || p.tipo !== 'Esporádica' || !ativo_(p.ativo)) {
+    return { ok: false, erro: 'Escolha um remédio da lista.' };
   }
-  return montarHoje_(u);
+  const comum = validarRegistro_(u, dados, agora, tz);
+  if (comum.erro) return { ok: false, erro: comum.erro };
+  if (!comum.observacao) return { ok: false, erro: 'Escreva o motivo da dose (ex.: febre 38 °C, dor 6/10).' };
+  const agoraTxt = Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm');
+  inserirLinhas_(tabela_('administracao'), [{
+    id: 'ADM-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10),
+    paciente_id: p.paciente_id, prescricao_id: p.id, horario_id: '', medicamento_id: p.medicamento_id,
+    data_hora_prevista: '', data_hora: Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
+    dose: p.dose, unidade: p.unidade, status: 'Administrado', responsavel_id: comum.responsavel.id,
+    observacao: textoLivre_(comum.observacao), origem: 'Manual',
+    registrado_por: u.usuario, registrado_em: agoraTxt, editado_por: u.usuario, editado_em: agoraTxt,
+  }]);
+  return { ok: true, recarregar: true };
 }
 
 /** Regras comuns a todo registro de dose: responsável válido, hora não futura, limite retroativo, atraso com motivo. */
