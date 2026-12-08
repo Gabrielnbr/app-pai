@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.7.0';
+const VERSAO = '0.7.1';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const COLUNAS_ACESSO_EXTRAS = ['email', 'data_nascimento'];   // para refazer a senha sozinho; criadas pelo menu se faltarem
@@ -1101,6 +1101,7 @@ function cadastroSalvar_(u, dados) {
 
   if (!antigo) {
     const id = inserirCadastro_(nome, v);
+    logCadastro_(u.usuario, nome, id, 'Novo', resumoCad_(nome, v));
     return Object.assign(cadastros_(u), { id: id, mensagem: 'Cadastrado: ' + id + '.' });
   }
 
@@ -1113,6 +1114,8 @@ function cadastroSalvar_(u, dados) {
   };
   const mudou = Object.keys(def.campos).filter(function (k) { return String(comoAntes(k)) !== String(v[k]); });
   if (!mudou.length) return { ok: false, erro: 'Nada foi alterado.' };
+  const vazio = function (x) { return x === '' || x === undefined ? '(vazio)' : x; };
+  const mudancas = mudou.map(function (k) { return ROTULOS_CAD_[k] + ': ' + vazio(comoAntes(k)) + ' → ' + vazio(v[k]); }).join('; ');
 
   const tz = fuso_();
   const hoje = Utilities.formatDate(new Date(), tz, 'dd/MM/yyyy');
@@ -1124,6 +1127,8 @@ function cadastroSalvar_(u, dados) {
       ativo: false,
       observacao: textoLivre_(((antigo.observacao ? antigo.observacao + ' · ' : '') + 'Substituída por ' + id + ' em ' + hoje).slice(0, 500)),
     });
+    logCadastro_(u.usuario, nome, id, 'Nova versão', 'Substitui ' + antigo.id + ' · ' + mudancas);
+    logCadastro_(u.usuario, nome, antigo.id, 'Desativado', 'Substituída por ' + id);
     return Object.assign(cadastros_(u), { id: id, nova_versao: true,
       mensagem: 'Nova versão ' + id + ' criada; ' + antigo.id + ' foi desativada (fica no histórico).' });
   }
@@ -1131,6 +1136,7 @@ function cadastroSalvar_(u, dados) {
   const campos = {};
   mudou.forEach(function (k) { campos[k] = paraPlanilha_(def.campos[k], v[k]); });
   gravarCampos_(t, antigo._linha, campos);
+  logCadastro_(u.usuario, nome, antigo.id, 'Editado', mudancas);
   return Object.assign(cadastros_(u), { id: antigo.id, mensagem: 'Alterado.' });
 }
 
@@ -1163,7 +1169,67 @@ function cadastroAtivo_(u, dados) {
     })) return { ok: false, erro: 'Já existe um cadastro ativo com esse nome.' };
   }
   gravarCampos_(t, l._linha, { ativo: ativar });
+  logCadastro_(u.usuario, nome, l.id, ativar ? 'Reativado' : 'Desativado', '');
   return Object.assign(cadastros_(u), { id: l.id, mensagem: ativar ? 'Reativado.' : 'Desativado (fica no histórico).' });
+}
+
+// ---------------------------------------------------------------- abas criadas pelo servidor (D18)
+//
+// Logs e outras abas de apoio: o servidor cria a aba (com cabeçalho) na primeira vez e acrescenta no fim a coluna que
+// faltar. Log só recebe linha nova (nunca é editado nem lido pelo app) e não guarda senha.
+
+const ABAS_AUTOMATICAS_ = {
+  log_cadastros: ['id', 'data_hora', 'usuario', 'tabela', 'registro_id', 'acao', 'detalhe'],
+};
+
+/** { aba, cab } da aba automática, criando o que faltar. */
+function abaAutomatica_(nome) {
+  if (MEMO_['auto_' + nome]) return MEMO_['auto_' + nome];
+  const colunas = ABAS_AUTOMATICAS_[nome];
+  let aba = planilha_().getSheetByName(nome);
+  if (!aba) {
+    aba = planilha_().insertSheet(nome);
+    aba.setFrozenRows(1);
+  }
+  const largura = aba.getLastColumn();
+  let cab = largura ? aba.getRange(1, 1, 1, largura).getValues()[0].map(function (c) { return String(c).trim(); }) : [];
+  if (!cab.some(Boolean)) cab = [];
+  const faltam = colunas.filter(function (c) { return cab.indexOf(c) < 0; });
+  if (faltam.length) {
+    aba.getRange(1, cab.length + 1, 1, faltam.length).setValues([faltam]).setFontWeight('bold');
+    cab = cab.concat(faltam);
+  }
+  MEMO_['auto_' + nome] = { aba: aba, cab: cab };
+  return MEMO_['auto_' + nome];
+}
+
+/** Acrescenta uma linha numa aba automática (cada valor na coluna do mesmo nome). */
+function acrescentarLinha_(nome, obj) {
+  const a = abaAutomatica_(nome);
+  a.aba.appendRow(a.cab.map(function (c) { return obj[c] === undefined || obj[c] === null ? '' : obj[c]; }));
+}
+
+/**
+ * Log de cadastro: quem fez o quê, quando, e o que mudou. Falha no log não desfaz o cadastro (já gravado): só
+ * aparece no registro de execuções do Apps Script.
+ */
+function logCadastro_(quem, tabela, registroId, acao, detalhe) {
+  try {
+    acrescentarLinha_('log_cadastros', {
+      id: 'LOG-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10),
+      data_hora: "'" + Utilities.formatDate(new Date(), fuso_(), 'dd/MM/yyyy HH:mm:ss'),
+      usuario: quem, tabela: tabela, registro_id: registroId, acao: acao,
+      detalhe: textoLivre_(String(detalhe || '').slice(0, 2000)),
+    });
+  } catch (err) {
+    console.error('log_cadastros: ' + err);
+  }
+}
+
+/** "Rótulo: valor; …" dos campos preenchidos (para o log de um cadastro novo). */
+function resumoCad_(nome, v) {
+  return Object.keys(CADASTROS_[nome].campos).filter(function (k) { return v[k] !== ''; })
+    .map(function (k) { return ROTULOS_CAD_[k] + ': ' + v[k]; }).join('; ');
 }
 
 // ---------------------------------------------------------------- leitura e gravação das abas de dados
@@ -1410,6 +1476,7 @@ function refazerSenha_(dados) {
     dadosAcesso.aba.getRange(u.linha, dadosAcesso.idx.senha_hash + 1).setValue(hash_(sal, senha));
     dadosAcesso.aba.getRange(u.linha, dadosAcesso.idx.sal + 1).setValue(sal);
     esquecerAba_(ABA_ACESSO);
+    logCadastro_(u.usuario, ABA_ACESSO, u.usuario, 'Senha refeita', 'Pelo próprio usuário, com e-mail e data de nascimento');
   } finally {
     trava.releaseLock();
   }
@@ -1524,6 +1591,8 @@ function menuCadastrarUsuario() {
       dados.aba.getRange(numLinha, dados.idx[c] + 1).setValue(linha[c]);
     });
     esquecerAba_(ABA_ACESSO);
+    logCadastro_('menu da planilha', ABA_ACESSO, login, existente ? 'Senha trocada' : 'Novo',
+      'Perfil: ' + perfil + (email ? '; com e-mail' : '') + (nascimento ? '; com data de nascimento' : ''));
     ui.alert((existente ? 'Senha trocada' : 'Usuário criado') + ': ' + login + ' (' + perfil + ').' +
       (existente ? ' Os aparelhos com a senha antiga precisam entrar de novo.' : ''));
   } catch (err) {
