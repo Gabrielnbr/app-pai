@@ -202,7 +202,7 @@ const DESENHAR = {
   'tela-registrar': () => desenharRegistrar(),
   'tela-historico': () => { desenharHistorico(); carregarHistorico(); },   // mostra o guardado e atualiza por trás
   'tela-escala': () => { desenharEscala(); carregarEscala(); },
-  'tela-cadastros': () => desenharCadastros(),
+  'tela-cadastros': () => { desenharCadastros(); carregarCadastros(); },
   'tela-envios': () => desenharEnvios(),
 };
 
@@ -220,6 +220,7 @@ function mostrarTela(id) {
   for (const t of document.querySelectorAll('main > section')) t.hidden = t.id !== id;
   for (const b of document.querySelectorAll('#menu button')) b.classList.toggle('ativo', b.dataset.tela === id);
   $('menu').hidden = false;
+  document.querySelector('main').classList.toggle('largo', id === 'tela-cadastros');   // cartões lado a lado
   if (location.hash !== '#' + ENDERECO[id]) history.replaceState(history.state, '', '#' + ENDERECO[id]);
   if (DESENHAR[id]) DESENHAR[id]();
   window.scrollTo(0, 0);
@@ -271,6 +272,7 @@ $('conexao').addEventListener('click', () => irPara('tela-envios'));
 // ---------------------------------------------------------------- login
 
 function mostrarSo(id) {
+  document.querySelector('main').classList.remove('largo');
   for (const t of document.querySelectorAll('main > section')) t.hidden = t.id !== id;
 }
 
@@ -390,6 +392,7 @@ $('btn-sair').addEventListener('click', async () => {
   estado = null;
   historico = null;
   pacienteHist = '';
+  cad.dados = null;
   mostrarLogin();
 });
 
@@ -830,36 +833,9 @@ const FORMULARIOS = {
     { nome: 'cor', rotulo: 'Cor', tipo: 'lista', opcoes: LISTAS.corFezes },
     ...RODAPE_REGISTRO,
   ] },
-  medicamento: { titulo: 'Remédio', icone: '💊', campos: [
-    { nome: 'nome', rotulo: 'Nome', exemplo: 'Ex.: Losartana' },
-    { nome: 'concentracao_valor', rotulo: 'Concentração', tipo: 'numero', meia: true, exemplo: '50' },
-    { nome: 'concentracao_unidade', rotulo: 'Unidade', tipo: 'lista', opcoes: LISTAS.unidadeConc, meia: true },
-    { nome: 'por_quantidade', rotulo: 'Por', tipo: 'numero', valor: '1', meia: true },
-    { nome: 'por_unidade', rotulo: 'Unidade', tipo: 'lista', opcoes: LISTAS.porUnidade, meia: true },
-    { nome: 'forma', rotulo: 'Forma', tipo: 'lista', opcoes: LISTAS.forma },
-    { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
-  ] },
-  prescricao: { titulo: 'Prescrição', icone: '📝', campos: [
-    { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'paciente' },
-    { nome: 'medicamento_id', rotulo: 'Remédio', tipo: 'lista', opcoes: ['(lista dos remédios ativos)'] },
-    { nome: 'tipo', rotulo: 'Tipo', tipo: 'botoes', opcoes: ['Regular', 'Esporádica'], ajuda: 'Esporádica = “se necessário”, sem horários' },
-    { nome: 'dose', rotulo: 'Dose', tipo: 'numero', meia: true },
-    { nome: 'unidade', rotulo: 'Unidade', tipo: 'lista', opcoes: LISTAS.unidadeDose, meia: true },
-    { nome: 'via', rotulo: 'Via', tipo: 'lista', opcoes: LISTAS.via },
-    { nome: 'posologia', rotulo: 'Orientação', exemplo: 'Ex.: 12/12h; se febre ≥ 37,8 °C' },
-    { nome: 'horarios', rotulo: 'Horários', exemplo: 'Ex.: 08:00, 20:00', ajuda: 'Só na Regular' },
-    { nome: 'data_inicio', rotulo: 'Início', tipo: 'date', meia: true },
-    { nome: 'data_fim', rotulo: 'Fim', tipo: 'date', meia: true, ajuda: 'Vazio = uso contínuo' },
-    { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
-  ] },
-  equipe: { titulo: 'Pessoa da equipe', icone: '👤', campos: [
-    { nome: 'nome', rotulo: 'Nome' },
-    { nome: 'funcao', rotulo: 'Função', tipo: 'lista', opcoes: LISTAS.funcao },
-    { nome: 'especialidade_id', rotulo: 'Especialidade', tipo: 'lista', opcoes: ['(lista de especialidades)'], ajuda: 'Só para Médico(a) e Terapeuta' },
-  ] },
 };
 
-// ---------------------------------------------------------------- Registrar e Cadastros (cadastros ainda são moldes)
+// ---------------------------------------------------------------- Registrar
 
 function menuDeBotoes(tela, titulo, chaves, nota) {
   preencher($(tela), 
@@ -877,10 +853,310 @@ function desenharRegistrar() {
     estado.pode_registrar ? null : 'Seu perfil só pode ver.');
 }
 
+
+// ---------------------------------------------------------------- Cadastros (só admin): ver, novo, editar, desativar
+//
+// Cada cadastro é descrito uma vez em CAD_UI; a tela (cartões, busca, filtros, ordem) e o formulário saem daí.
+// Nada é apagado: "Desativar" tira das listas e dá para reativar. Os dados ficam só na memória (admin, com internet).
+
+const FUNCOES_ATENDIMENTO = ['Médico(a)', 'Terapeuta'];
+const DIAS_SEMANA = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+
+let cad = { dados: null, quando: 0, aba: 'medicamento', busca: '', situacao: 'Ativos', filtros: {}, ordem: {}, desc: {} };
+let pedidoCad = 0;
+
+const textoRemedio = (m) => m.nome + (m.concentracao_valor ? ` ${m.concentracao_valor} ${m.concentracao_unidade}` : '');
+function nomeCad(tabela, id) {
+  const l = ((cad.dados && cad.dados[tabela]) || []).find((x) => x.id === id);
+  if (!l) return id || '';
+  return tabela === 'medicamento' ? textoRemedio(l) : l.nome;
+}
+
+/** Opções de uma lista de outro cadastro: só os ativos (+ o atual, se ficou inativo, para não sumir na edição). */
+function opcoesCad(tabela, atual, filtro = () => true) {
+  return ((cad.dados && cad.dados[tabela]) || [])
+    .filter((l) => (l.ativo && filtro(l)) || l.id === atual)
+    .map((l) => ({ valor: l.id, texto: nomeCad(tabela, l.id) + (l.ativo ? '' : ' (inativo)') }))
+    .sort((a, b) => a.texto.localeCompare(b.texto, 'pt-BR'));
+}
+
+const CAD_UI = {
+  medicamento: {
+    titulo: 'Remédios', singular: 'remédio', icone: '💊', cartao: textoRemedio,
+    campos: [
+      { nome: 'nome', rotulo: 'Nome', exemplo: 'Ex.: Losartana', ordenar: true },
+      { nome: 'concentracao_valor', rotulo: 'Concentração', tipo: 'numero', meia: true, exemplo: '50', ordenar: true },
+      { nome: 'concentracao_unidade', rotulo: 'Unidade', tipo: 'lista', opcoes: LISTAS.unidadeConc, meia: true, filtro: true },
+      { nome: 'por_quantidade', rotulo: 'Por', tipo: 'numero', valor: '1', meia: true },
+      { nome: 'por_unidade', rotulo: 'Unidade', tipo: 'lista', opcoes: LISTAS.porUnidade, meia: true, filtro: true },
+      { nome: 'forma', rotulo: 'Forma', tipo: 'lista', opcoes: LISTAS.forma, filtro: true, ordenar: true },
+      { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
+    ],
+  },
+  prescricao: {
+    titulo: 'Prescrições', singular: 'prescrição', feminino: true, icone: '📝',
+    nota: 'Mudar paciente, remédio, tipo, dose, unidade, via ou horários cria uma nova versão que vale a partir de hoje; '
+      + 'a antiga é desativada e fica no histórico.',
+    cartao: (l) => `${nomeCad('medicamento', l.medicamento_id)} — ${l.dose} ${l.unidade}`,
+    campos: [
+      { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'lista', ref: 'paciente', opcoes: (l) => opcoesCad('paciente', l.paciente_id), filtro: true, ordenar: true },
+      { nome: 'medicamento_id', rotulo: 'Remédio', tipo: 'lista', ref: 'medicamento', opcoes: (l) => opcoesCad('medicamento', l.medicamento_id), filtro: true, ordenar: true },
+      { nome: 'tipo', rotulo: 'Tipo', tipo: 'botoes', opcoes: ['Regular', 'Esporádica'], ajuda: 'Esporádica = “se necessário”, sem horários', filtro: true },
+      { nome: 'dose', rotulo: 'Dose', tipo: 'numero', meia: true, ordenar: true },
+      { nome: 'unidade', rotulo: 'Unidade', tipo: 'lista', opcoes: LISTAS.unidadeDose, meia: true, filtro: true },
+      { nome: 'via', rotulo: 'Via', tipo: 'lista', opcoes: LISTAS.via, filtro: true },
+      { nome: 'horarios', rotulo: 'Horários', exemplo: 'Ex.: 08:00, 20:00', ajuda: 'Só na Regular', ordenar: true },
+      { nome: 'posologia', rotulo: 'Orientação', exemplo: 'Ex.: 12/12h; se febre ≥ 37,8 °C' },
+      { nome: 'data_inicio', rotulo: 'Início', tipo: 'date', meia: true, ordenar: true },
+      { nome: 'data_fim', rotulo: 'Fim', tipo: 'date', meia: true, ajuda: 'Vazio = uso contínuo', ordenar: true },
+      { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
+    ],
+  },
+  equipe: {
+    titulo: 'Equipe', singular: 'pessoa', feminino: true, icone: '👤', cartao: (l) => l.nome,
+    campos: [
+      { nome: 'nome', rotulo: 'Nome', ordenar: true },
+      { nome: 'funcao', rotulo: 'Função', tipo: 'lista', opcoes: LISTAS.funcao, filtro: true, ordenar: true },
+      { nome: 'especialidade_id', rotulo: 'Especialidade', tipo: 'lista', ref: 'especialidade', opcoes: (l) => opcoesCad('especialidade', l.especialidade_id),
+        ajuda: 'Só para Médico(a) e Terapeuta', filtro: true },
+      { nome: 'email', rotulo: 'E-mail', tipo: 'email' },
+    ],
+  },
+  paciente: {
+    titulo: 'Pacientes', singular: 'paciente', icone: '🧓', cartao: (l) => l.nome,
+    campos: [
+      { nome: 'nome', rotulo: 'Nome', ordenar: true },
+      { nome: 'data_nascimento', rotulo: 'Nascimento', tipo: 'date', ordenar: true },
+      { nome: 'observacao', rotulo: 'Observação', tipo: 'area', ajuda: 'Alergias, diagnósticos' },
+    ],
+  },
+  especialidade: {
+    titulo: 'Especialidades', singular: 'especialidade', feminino: true, icone: '🩺', cartao: (l) => l.nome,
+    campos: [{ nome: 'nome', rotulo: 'Nome', ordenar: true }],
+  },
+  agenda_recorrente: {
+    titulo: 'Atendimentos fixos', singular: 'atendimento fixo', icone: '🔁',
+    nota: 'Entram sozinhos na Escala, 30 dias à frente. Mudar profissional, local ou horário cria uma nova versão; '
+      + 'a antiga é desativada e os atendimentos futuros dela são cancelados.',
+    cartao: (l) => `${nomeCad('equipe', l.profissional_id)} — ${l.dia_semana} ${l.hora_inicio}`,
+    campos: [
+      { nome: 'profissional_id', rotulo: 'Profissional', tipo: 'lista', ref: 'equipe', filtro: true, ordenar: true,
+        opcoes: (l) => opcoesCad('equipe', l.profissional_id, (e) => FUNCOES_ATENDIMENTO.includes(e.funcao)) },
+      { nome: 'dia_semana', rotulo: 'Dia da semana', tipo: 'lista', opcoes: DIAS_SEMANA, filtro: true, ordenar: true },
+      { nome: 'frequencia', rotulo: 'Frequência', tipo: 'botoes', opcoes: ['Semanal', 'Quinzenal'], filtro: true },
+      { nome: 'local', rotulo: 'Local', tipo: 'botoes', opcoes: ['Em casa', 'Fora de casa'], filtro: true },
+      { nome: 'hora_inicio', rotulo: 'Início', tipo: 'time', meia: true, ordenar: true },
+      { nome: 'hora_fim', rotulo: 'Fim', tipo: 'time', meia: true },
+      { nome: 'data_inicio', rotulo: 'A partir de', tipo: 'date', meia: true, ordenar: true,
+        ajuda: 'Na quinzenal, conta as semanas a partir daqui' },
+      { nome: 'data_fim', rotulo: 'Até', tipo: 'date', meia: true, ajuda: 'Vazio = sem fim' },
+      { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
+    ],
+  },
+};
+
+/** Texto que a pessoa vê de um campo (nome no lugar do id). */
+function mostraCampo(c, l) {
+  const v = l[c.nome];
+  if (v === undefined || v === null || v === '') return '';
+  return c.ref ? nomeCad(c.ref, v) : String(v);
+}
+
+/** Valor para ordenar: número, data (aaaammdd), dia da semana na ordem da semana, ou texto. */
+function chaveOrdem(c, l) {
+  const v = mostraCampo(c, l);
+  if (v === '') return null;
+  if (c.tipo === 'numero') return Number(v.replace(',', '.'));
+  if (c.tipo === 'date') return v.split('/').reverse().join('');
+  if (c.nome === 'dia_semana') return DIAS_SEMANA.indexOf(v);
+  return v;
+}
+
+const semAcento = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+async function carregarCadastros() {
+  const meu = ++pedidoCad;
+  try {
+    const r = await chamar('cadastros');
+    if (meu !== pedidoCad) return;
+    if (r.ok) {
+      cad.dados = r.tabelas;
+      cad.quando = Date.now();
+    } else if (!r.sair) avisar(r.erro, 6);
+  } catch (err) {
+    if (meu === pedidoCad) avisar('Sem conexão. Os cadastros precisam de internet.', 5);
+  }
+  if (meu === pedidoCad && telaAtual === 'tela-cadastros' && !$('tela-cadastros').querySelector('form')) desenharCadastros();
+}
+
 function desenharCadastros() {
   if (!estado) return;
-  menuDeBotoes('tela-cadastros', 'Cadastros (só admin)', ['medicamento', 'prescricao', 'equipe'],
-    'Molde. Cada cadastro terá a lista dos ativos e o botão Novo. Nada é apagado: desativar e criar outro.');
+  const ui = CAD_UI[cad.aba];
+  const tela = $('tela-cadastros');
+  const abas = el('div', { class: 'chips' }, Object.entries(CAD_UI).map(([k, u]) => el('button', {
+    class: 'chip' + (k === cad.aba ? ' ativo' : ''), type: 'button',
+    onclick: () => { cad.aba = k; desenharCadastros(); },
+  }, `${u.icone} ${u.titulo}`)));
+  if (!cad.dados) {
+    return preencher(tela, el('h2', { class: 'titulo-secao' }, 'Cadastros'), abas, el('p', { class: 'nota' }, 'Carregando…'));
+  }
+
+  // filtros e ordem
+  const ordenaveis = ui.campos.filter((c) => c.ordenar);
+  if (!cad.ordem[cad.aba]) cad.ordem[cad.aba] = ordenaveis[0].nome;
+  const filtros = cad.filtros[cad.aba] || (cad.filtros[cad.aba] = {});
+  const linhas = cad.dados[cad.aba] || [];
+  const seletor = (rotulo, valor, opcoes, mudou) => el('label', { class: 'campo-mini' }, rotulo,
+    el('select', { onchange: (ev) => mudou(ev.target.value) },
+      opcoes.map((o) => el('option', { value: o, selected: o === valor }, o))));
+
+  const campoOrdem = () => ordenaveis.find((c) => c.nome === cad.ordem[cad.aba]);
+  const textoSentido = () => {
+    const numerico = ['numero', 'date', 'time'].includes(campoOrdem().tipo) || campoOrdem().nome === 'dia_semana';
+    const desc = !!cad.desc[cad.aba];
+    return numerico ? (desc ? 'Maior → menor' : 'Menor → maior') : (desc ? 'Z → A' : 'A → Z');
+  };
+  const botaoSentido = el('button', { class: 'chip', type: 'button', onclick: () => {
+    cad.desc[cad.aba] = !cad.desc[cad.aba];
+    botaoSentido.textContent = '⇅ ' + textoSentido();
+    desenharListaCad();
+  } }, '⇅ ' + textoSentido());
+
+  const ferramentas = el('details', { class: 'cartao cad-ferramentas', open: window.innerWidth >= 768 },
+    el('summary', { id: 'cad-resumo' }),
+    el('div', { class: 'cad-filtros' },
+      seletor('Situação', cad.situacao, ['Ativos', 'Inativos', 'Todos'], (v) => { cad.situacao = v; desenharListaCad(); }),
+      ui.campos.filter((c) => c.filtro).map((c) => {
+        const valores = [...new Set(linhas.map((l) => mostraCampo(c, l)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+        return seletor(c.rotulo, filtros[c.nome] || 'Todos', ['Todos', ...valores], (v) => {
+          if (v === 'Todos') delete filtros[c.nome]; else filtros[c.nome] = v;
+          desenharListaCad();
+        });
+      }),
+      el('label', { class: 'campo-mini' }, 'Ordenar por',
+        el('select', { onchange: (ev) => { cad.ordem[cad.aba] = ev.target.value; botaoSentido.textContent = '⇅ ' + textoSentido(); desenharListaCad(); } },
+          ordenaveis.map((c) => el('option', { value: c.nome, selected: c.nome === cad.ordem[cad.aba] }, c.rotulo)))),
+      el('div', { class: 'campo-mini sentido' }, botaoSentido),
+    ));
+
+  preencher(tela,
+    el('h2', { class: 'titulo-secao' }, 'Cadastros'),
+    abas,
+    el('div', { class: 'cad-topo' },
+      el('input', { type: 'search', placeholder: `Buscar em ${ui.titulo.toLowerCase()}…`, value: cad.busca, 'aria-label': 'Buscar',
+        oninput: (ev) => { cad.busca = ev.target.value; desenharListaCad(); } }),
+      el('button', { class: 'btn-grande cad-novo', type: 'button', onclick: () => abrirCadastro(null) }, `+ ${ui.feminino ? 'Nova' : 'Novo'} ${ui.singular}`)),
+    ui.nota ? el('p', { class: 'nota' }, ui.nota) : null,
+    ferramentas,
+    el('p', { class: 'nota' }, `Atualizado às ${horaDe(cad.quando)}. `,
+      el('button', { class: 'btn-link', type: 'button', onclick: () => { avisar('Atualizando…', 2); carregarCadastros(); } }, 'Atualizar')),
+    el('div', { id: 'cad-lista' }));
+  desenharListaCad();
+}
+
+/** Só a lista de cartões (a busca não perde o foco ao digitar). */
+function desenharListaCad() {
+  const ui = CAD_UI[cad.aba];
+  const filtros = cad.filtros[cad.aba] || {};
+  const palavras = semAcento(cad.busca).split(/\s+/).filter(Boolean);   // todas as palavras, em qualquer campo
+  const c = ui.campos.find((x) => x.nome === cad.ordem[cad.aba]);
+  const sentido = cad.desc[cad.aba] ? -1 : 1;
+  const todas = cad.dados[cad.aba] || [];
+  const lista = todas
+    .filter((l) => cad.situacao === 'Todos' || (cad.situacao === 'Ativos') === l.ativo)
+    .filter((l) => Object.entries(filtros).every(([k, v]) => mostraCampo(ui.campos.find((x) => x.nome === k), l) === v))
+    .filter((l) => {
+      if (!palavras.length) return true;
+      const texto = semAcento([l.id, ui.cartao(l), ...ui.campos.map((x) => mostraCampo(x, l))].join(' '));
+      return palavras.every((p) => texto.includes(p));
+    })
+    .sort((a, b) => {
+      const x = chaveOrdem(c, a), y = chaveOrdem(c, b);
+      if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;   // vazios sempre no fim
+      return sentido * (typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'pt-BR', { numeric: true }));
+    });
+  const ativos = Object.keys(filtros).length + (cad.situacao !== 'Ativos' ? 1 : 0);
+  const resumo = $('cad-resumo');
+  if (resumo) resumo.textContent = `Filtrar e ordenar${ativos ? ` (${ativos} filtro${ativos > 1 ? 's' : ''})` : ''} · ${lista.length} de ${todas.length}`;
+  preencher($('cad-lista'), lista.length
+    ? el('div', { class: 'cad-cartoes' }, lista.map((l) => cartaoCad(ui, l)))
+    : el('p', { class: 'nota' }, todas.length ? 'Nada com esses filtros.' : `Nenhum ${ui.singular} cadastrado ainda.`));
+}
+
+function cartaoCad(ui, l) {
+  const titulo = ui.cartao(l);
+  return el('div', { class: 'cartao cad-cartao' + (l.ativo ? '' : ' inativo') },
+    el('div', { class: 'cad-cartao-topo' },
+      el('strong', {}, titulo),
+      el('span', { class: 'cad-id' }, l.id + (l.ativo ? '' : ' · inativo'))),
+    el('dl', {}, ui.campos.map((c) => {
+      const v = mostraCampo(c, l);
+      return v && v !== titulo ? [el('dt', {}, c.rotulo), el('dd', {}, v)] : null;   // sem repetir o título
+    })),
+    el('div', { class: 'cad-acoes' },
+      l.ativo ? el('button', { class: 'btn-link', type: 'button', onclick: () => abrirCadastro(l) }, '✏️ Editar') : null,
+      el('button', { class: 'btn-link' + (l.ativo ? ' perigo' : ''), type: 'button', onclick: () => mudarAtivo(l, !l.ativo) },
+        l.ativo ? 'Desativar' : 'Reativar')));
+}
+
+/** Formulário de novo (l = null) ou de edição. Salva direto no servidor (precisa de internet), sem a fila. */
+function abrirCadastro(l) {
+  const ui = CAD_UI[cad.aba];
+  const tabela = cad.aba;
+  const atual = l || {};
+  const campos = ui.campos.map((c) => ({ ...c, opcoes: typeof c.opcoes === 'function' ? c.opcoes(atual) : c.opcoes }));
+  const inicial = l ? Object.fromEntries(ui.campos.map((c) => {
+    let v = l[c.nome] ?? '';
+    if (c.tipo === 'date' && v) v = v.split('/').reverse().join('-');
+    if (c.tipo === 'numero') v = String(v).replace(',', '.');
+    if (c.tipo === 'time') v = String(v).slice(0, 5);
+    return [c.nome, v];
+  })) : null;
+  const spec = {
+    titulo: l ? `Editar: ${ui.cartao(l)}` : `${ui.feminino ? 'Nova' : 'Novo'} ${ui.singular}`,
+    acao: 'cadastro',
+    nota: l ? `${l.id}. ${ui.nota || ''}` : ui.nota,
+    campos,
+    salvar: async (form, erro, voltar) => {
+      const botao = form.querySelector('button[type=submit]');
+      botao.disabled = true;
+      botao.textContent = 'Salvando…';
+      try {
+        const r = await chamar('cadastro_salvar', { tabela, id: l ? l.id : '', campos: dadosDoForm(form), uid: novoUid() });
+        if (!r.ok) return erro(r.erro);
+        cad.dados = r.tabelas;
+        cad.quando = Date.now();
+        avisar(r.mensagem || 'Salvo ✓', r.nova_versao ? 6 : 3);
+        voltar();
+        carregarHoje(true);        // remédios, equipe e prescrições aparecem na tela Hoje
+      } catch (err) {
+        erro('Sem conexão: não foi salvo. Tente de novo.');
+      } finally {
+        botao.disabled = false;
+        botao.textContent = 'Salvar';
+      }
+    },
+  };
+  preencher($('tela-cadastros'), formulario(spec, () => desenharCadastros(), inicial));
+  window.scrollTo(0, 0);
+}
+
+async function mudarAtivo(l, ativo) {
+  const ui = CAD_UI[cad.aba];
+  const nome = ui.cartao(l);
+  if (!ativo && !confirm(`Desativar “${nome}”?\n\nSai das listas do app, mas fica guardado na planilha e dá para reativar.`)) return;
+  avisar(ativo ? 'Reativando…' : 'Desativando…');
+  try {
+    const r = await chamar('cadastro_ativo', { tabela: cad.aba, id: l.id, ativo, uid: novoUid() });
+    if (!r.ok) return avisar(r.erro, 8);
+    cad.dados = r.tabelas;
+    cad.quando = Date.now();
+    avisar(r.mensagem || 'Feito ✓', 3);
+    desenharListaCad();
+    carregarHoje(true);
+  } catch (err) {
+    avisar('Sem conexão: nada foi alterado.', 5);
+  }
 }
 
 // ---------------------------------------------------------------- Histórico (com correção)

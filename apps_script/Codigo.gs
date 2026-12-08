@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.6.0';
+const VERSAO = '0.7.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const COLUNAS_ACESSO_EXTRAS = ['email', 'data_nascimento'];   // para refazer a senha sozinho; criadas pelo menu se faltarem
@@ -105,11 +105,14 @@ const ACOES_ = {
   escala_novo: escalaNovo_,
   escala_trocar: escalaTrocar_,
   escala_cancelar: escalaCancelar_,
+  cadastros: cadastros_,
+  cadastro_salvar: cadastroSalvar_,
+  cadastro_ativo: cadastroAtivo_,
 };
 
 /** Ações que gravam: rodam uma de cada vez (trava) e no máximo uma vez por `uid`. */
 const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao',
-  'corrigir', 'escala_novo', 'escala_trocar', 'escala_cancelar'];
+  'corrigir', 'escala_novo', 'escala_trocar', 'escala_cancelar', 'cadastro_salvar', 'cadastro_ativo'];
 
 /**
  * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
@@ -161,6 +164,9 @@ function gerarDosesDoDia_(u) {
         (!p.data_fim || chaveDia_(p.data_fim) >= chaveHoje));
     };
 
+    // Prescrição que começa hoje (nova, ou nova versão de uma alterada) não gera os horários que já passaram:
+    // eles eram da versão antiga ou de antes do cadastro, e apareceriam como atrasados.
+    const agoraHm = Utilities.formatDate(agora, tz, 'HH:mm');
     const novas = [];
     horarios.forEach(function (h) {
       if (!valeHoje(h)) return;
@@ -168,6 +174,7 @@ function gerarDosesDoDia_(u) {
       const id = 'ADM-' + chaveHoje + '-' + h.id;
       if (!hm || existentes[id]) return;
       const p = prescricoes[h.prescricao_id];
+      if (chaveDia_(p.data_inicio) === chaveHoje && hm < agoraHm) return;
       novas.push({
         id: id, paciente_id: p.paciente_id, prescricao_id: p.id, horario_id: h.id, medicamento_id: p.medicamento_id,
         data_hora_prevista: dia + ' ' + hm, dose: p.dose, unidade: p.unidade, status: 'Pendente', origem: 'Script',
@@ -874,6 +881,289 @@ function inserirEscala_(u, esc, linha, substituiId, motivo) {
   linha.editado_por = u.usuario;
   inserirLinhas_(esc, [linha]);
   return { ok: true, id: linha.id };
+}
+
+// ---------------------------------------------------------------- Cadastros (só admin)
+//
+// Nada é apagado: "remover" = ativo FALSE, e dá para reativar. Prescrição e atendimento fixo não são editados nos
+// campos que viram dose ou atendimento (`versao`): mudou um deles, a linha antiga é desativada e nasce outra com id
+// novo, que aponta a antiga na observação (regra do projeto: nunca editar dose/horário de prescrição).
+// Tipos dos campos: texto, data (dd/MM/aaaa), hora (HH:mm), numero (> 0), email, lista:<nome>, id:<aba>, horarios.
+// Campo terminado em ! é obrigatório.
+
+const CADASTROS_ = {
+  paciente: { prefixo: 'PAC', unico: 'nome', campos: { nome: 'texto!', data_nascimento: 'data', observacao: 'texto' } },
+  especialidade: { prefixo: 'ESP', unico: 'nome', campos: { nome: 'texto!' } },
+  equipe: { prefixo: 'EQP', unico: 'nome',
+    campos: { nome: 'texto!', funcao: 'lista:funcao!', especialidade_id: 'id:especialidade', email: 'email' } },
+  medicamento: { prefixo: 'MED', campos: { nome: 'texto!', concentracao_valor: 'numero', concentracao_unidade: 'texto',
+    por_quantidade: 'numero', por_unidade: 'texto', forma: 'texto', observacao: 'texto' } },
+  prescricao: { prefixo: 'PRE', campos: { paciente_id: 'id:paciente!', medicamento_id: 'id:medicamento!',
+    tipo: 'lista:tipo_prescricao!', dose: 'numero!', unidade: 'texto!', via: 'texto!', posologia: 'texto',
+    horarios: 'horarios', data_inicio: 'data!', data_fim: 'data', observacao: 'texto' },
+    versao: ['paciente_id', 'medicamento_id', 'tipo', 'dose', 'unidade', 'via', 'horarios'] },
+  agenda_recorrente: { prefixo: 'AGR', campos: { profissional_id: 'id:equipe!', dia_semana: 'lista:dia_semana!',
+    frequencia: 'lista:frequencia!', local: 'lista:local!', hora_inicio: 'hora!', hora_fim: 'hora!', data_inicio: 'data!',
+    data_fim: 'data', observacao: 'texto' },
+    versao: ['profissional_id', 'local', 'hora_inicio', 'hora_fim'] },
+};
+
+const LISTAS_CAD_ = {
+  funcao: FUNCOES_PLANTAO.concat(['Familiar'], FUNCOES_ATENDIMENTO),
+  tipo_prescricao: ['Regular', 'Esporádica'],
+  dia_semana: DIAS_SEMANA,
+  frequencia: ['Semanal', 'Quinzenal'],
+  local: LOCAIS,
+};
+
+const ROTULOS_CAD_ = {
+  nome: 'Nome', data_nascimento: 'Data de nascimento', observacao: 'Observação', funcao: 'Função',
+  especialidade_id: 'Especialidade', email: 'E-mail', concentracao_valor: 'Concentração',
+  concentracao_unidade: 'Unidade da concentração', por_quantidade: 'Por', por_unidade: 'Unidade', forma: 'Forma',
+  paciente_id: 'Paciente', medicamento_id: 'Remédio', tipo: 'Tipo', dose: 'Dose', unidade: 'Unidade', via: 'Via',
+  posologia: 'Orientação', horarios: 'Horários', data_inicio: 'Início', data_fim: 'Fim', profissional_id: 'Profissional',
+  dia_semana: 'Dia da semana', frequencia: 'Frequência', local: 'Local', hora_inicio: 'Início', hora_fim: 'Fim',
+};
+
+/** Quem usa quem: não deixa desativar o que ainda é usado por um cadastro ativo. */
+const DEPENDENTES_ = {
+  paciente: [['prescricao', 'paciente_id', 'prescrição(ões) ativa(s)']],
+  medicamento: [['prescricao', 'medicamento_id', 'prescrição(ões) ativa(s)']],
+  especialidade: [['equipe', 'especialidade_id', 'pessoa(s) ativa(s) da equipe']],
+  equipe: [['agenda_recorrente', 'profissional_id', 'atendimento(s) fixo(s) ativo(s)']],
+};
+
+function soAdminCad_(u) {
+  return u.perfil !== 'admin' ? { ok: false, erro: 'Só um admin mexe nos cadastros.' } : null;
+}
+
+/** Todas as linhas (ativas e inativas) de todos os cadastros; prescrição vem com os horários ("08:00, 20:00"). */
+function cadastros_(u) {
+  if (soAdminCad_(u)) return soAdminCad_(u);
+  const horarios = {};
+  tabela_('prescricao_horario').linhas.forEach(function (h) {
+    const hm = lerHorario_(h.horario);
+    if (ativo_(h.ativo) && hm) (horarios[h.prescricao_id] = horarios[h.prescricao_id] || []).push(hm);
+  });
+  const tabelas = {};
+  Object.keys(CADASTROS_).forEach(function (nome) {
+    tabelas[nome] = tabela_(nome).linhas.map(function (l) {
+      const o = {};
+      Object.keys(l).forEach(function (k) { if (k !== '_linha') o[k] = l[k]; });
+      o.ativo = ativo_(l.ativo);
+      if (nome === 'prescricao') o.horarios = (horarios[l.id] || []).sort().join(', ');
+      return o;
+    });
+  });
+  return { ok: true, tabelas: tabelas };
+}
+
+/** "aaaa-MM-dd" ou "dd/MM/aaaa" → "dd/MM/aaaa" (ou null). */
+function dataBr_(s) {
+  let m = String(s || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return m[3] + '/' + m[2] + '/' + m[1];
+  m = String(s || '').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!m) return null;
+  const d = Number(m[1]), mes = Number(m[2]);
+  return d >= 1 && d <= 31 && mes >= 1 && mes <= 12 ? ('0' + d).slice(-2) + '/' + ('0' + mes).slice(-2) + '/' + m[3] : null;
+}
+
+/** Um valor digitado → { valor } (já no formato da planilha) ou { erro }. Vazio → { valor: '' }. */
+function lerCampoCad_(tipo, bruto) {
+  const s = String(bruto == null ? '' : bruto).trim();
+  if (!s) return { valor: '' };
+  if (tipo === 'texto') return { valor: s.slice(0, 500) };
+  if (tipo === 'data') { const d = dataBr_(s); return d ? { valor: d } : { erro: 'data inválida' }; }
+  if (tipo === 'hora') {
+    const h = lerHorario_(s);
+    return h && Number(h.slice(0, 2)) < 24 && Number(h.slice(3)) < 60 ? { valor: h } : { erro: 'hora inválida (use HH:mm)' };
+  }
+  if (tipo === 'numero') { const n = numero_(s); return n > 0 ? { valor: n } : { erro: 'precisa ser um número maior que zero' }; }
+  if (tipo === 'email') {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) ? { valor: s.toLowerCase() } : { erro: 'e-mail inválido' };
+  }
+  if (tipo === 'horarios') {
+    const lista = [];
+    for (const parte of s.split(/[,;\s]+/)) {
+      if (!parte) continue;
+      const h = lerCampoCad_('hora', parte);
+      if (h.erro) return { erro: '"' + parte + '" não é um horário (use 08:00, 20:00)' };
+      if (lista.indexOf(h.valor) < 0) lista.push(h.valor);
+    }
+    return { valor: lista.sort().join(', ') };
+  }
+  if (tipo.indexOf('lista:') === 0) return LISTAS_CAD_[tipo.slice(6)].indexOf(s) >= 0 ? { valor: s } : { erro: 'opção inválida' };
+  if (tipo.indexOf('id:') === 0) {
+    const l = indexar_(tabela_(tipo.slice(3)).linhas)[s];
+    return l && ativo_(l.ativo) ? { valor: s } : { erro: 'escolha um item ativo da lista' };
+  }
+  return { erro: 'tipo desconhecido' };
+}
+
+/** Confere os campos de um cadastro. Devolve { valores } ou { erro }. `antigo`: a linha que está sendo editada. */
+function conferirCadastro_(nome, campos, antigo) {
+  const def = CADASTROS_[nome];
+  const v = {};
+  for (const k of Object.keys(def.campos)) {
+    const tipo = def.campos[k].replace('!', '');
+    const obrigatorio = /!$/.test(def.campos[k]);
+    // referência a item que ficou inativo depois: mantida se não mudou
+    const r = antigo && tipo.indexOf('id:') === 0 && String(campos[k] || '').trim() === antigo[k]
+      ? { valor: antigo[k] } : lerCampoCad_(tipo, campos[k]);
+    if (r.erro) return { erro: ROTULOS_CAD_[k] + ': ' + r.erro + '.' };
+    if (obrigatorio && r.valor === '') return { erro: 'Preencha: ' + ROTULOS_CAD_[k] + '.' };
+    v[k] = r.valor;
+  }
+  // regras entre campos
+  if (v.data_inicio && v.data_fim && chaveDia_(v.data_fim) < chaveDia_(v.data_inicio)) return { erro: 'O fim vem antes do início.' };
+  if (nome === 'equipe') {
+    if (FUNCOES_ATENDIMENTO.indexOf(v.funcao) >= 0 && !v.especialidade_id) return { erro: 'Médico(a) e terapeuta: escolha a especialidade.' };
+    if (FUNCOES_ATENDIMENTO.indexOf(v.funcao) < 0) v.especialidade_id = '';
+  }
+  if (nome === 'medicamento' && v.concentracao_valor && !v.concentracao_unidade) return { erro: 'Escolha a unidade da concentração.' };
+  if (nome === 'prescricao') {
+    if (v.tipo === 'Regular' && !v.horarios) return { erro: 'Prescrição regular: informe os horários (ex.: 08:00, 20:00).' };
+    if (v.tipo === 'Esporádica') v.horarios = '';
+  }
+  if (nome === 'agenda_recorrente') {
+    if (v.hora_fim <= v.hora_inicio) return { erro: 'O fim vem antes do início.' };
+    const p = indexar_(tabela_('equipe').linhas)[v.profissional_id];
+    if (!p || FUNCOES_ATENDIMENTO.indexOf(p.funcao) < 0) return { erro: 'Atendimento fixo é de médico(a) ou terapeuta.' };
+  }
+  return { valores: v };
+}
+
+/** Valor como fica guardado na planilha: data e hora como texto (não viram outra coisa), texto sem virar fórmula. */
+function paraPlanilha_(tipo, valor) {
+  if (valor === '') return '';
+  tipo = tipo.replace('!', '');
+  if (tipo === 'data' || tipo === 'hora') return "'" + valor;
+  if (tipo === 'texto') return textoLivre_(valor);
+  return valor;
+}
+
+/** Próximo id do cadastro: PREFIXO-NNN (maior número + 1). */
+function proximoNumero_(t, prefixo) {
+  let maior = 0;
+  t.linhas.forEach(function (l) {
+    const m = String(l.id).match(new RegExp('^' + prefixo + '-(\\d+)$'));
+    if (m) maior = Math.max(maior, Number(m[1]));
+  });
+  return maior + 1;
+}
+const idCad_ = function (prefixo, n) { return prefixo + '-' + ('00' + n).slice(-Math.max(3, String(n).length)); };
+
+/** Linha nova do cadastro (e os horários, na prescrição). Devolve o id. */
+function inserirCadastro_(nome, v) {
+  const def = CADASTROS_[nome];
+  const t = tabela_(nome);
+  const id = idCad_(def.prefixo, proximoNumero_(t, def.prefixo));
+  const linha = { id: id, ativo: true };
+  Object.keys(def.campos).forEach(function (k) { if (k !== 'horarios') linha[k] = paraPlanilha_(def.campos[k], v[k]); });
+  inserirLinhas_(t, [linha]);
+  if (nome === 'prescricao' && v.horarios) {
+    const th = tabela_('prescricao_horario');
+    const n = proximoNumero_(th, 'PRH');
+    inserirLinhas_(th, v.horarios.split(', ').map(function (h, i) {
+      return { id: idCad_('PRH', n + i), prescricao_id: id, horario: "'" + h, ativo: true, observacao: '' };
+    }));
+  }
+  return id;
+}
+
+/**
+ * Novo ou edição. dados: { tabela, id?, campos: { coluna: valor } } (datas aaaa-MM-dd ou dd/MM/aaaa).
+ * Responde com todos os cadastros de novo, para a tela já mostrar o resultado.
+ */
+function cadastroSalvar_(u, dados) {
+  if (soAdminCad_(u)) return soAdminCad_(u);
+  const nome = dados.tabela;
+  const def = CADASTROS_[nome];
+  if (!def) return { ok: false, erro: 'Cadastro desconhecido.' };
+  const t = tabela_(nome);
+  let antigo = null;
+  if (dados.id) {
+    antigo = t.linhas.filter(function (l) { return l.id === dados.id; })[0];
+    if (!antigo) return { ok: false, erro: 'Não achei esse cadastro. Atualize a tela.' };
+    if (!ativo_(antigo.ativo)) return { ok: false, erro: 'Está desativado: reative antes de editar.' };
+    if (nome === 'prescricao') antigo.horarios = (cadastros_(u).tabelas.prescricao.filter(function (p) { return p.id === antigo.id; })[0] || {}).horarios || '';
+  }
+  const c = conferirCadastro_(nome, dados.campos || {}, antigo);
+  if (c.erro) return { ok: false, erro: c.erro };
+  const v = c.valores;
+  if (def.unico) {
+    const igual = function (a) { return String(a || '').trim().toLowerCase(); };
+    const repetido = t.linhas.some(function (l) {
+      return ativo_(l.ativo) && (!antigo || l.id !== antigo.id) && igual(l[def.unico]) === igual(v[def.unico]);
+    });
+    if (repetido) return { ok: false, erro: 'Já existe um cadastro ativo com esse nome.' };
+  }
+
+  if (!antigo) {
+    const id = inserirCadastro_(nome, v);
+    return Object.assign(cadastros_(u), { id: id, mensagem: 'Cadastrado: ' + id + '.' });
+  }
+
+  // o que mudou (comparando já no mesmo formato)
+  const comoAntes = function (k) {
+    const tipo = def.campos[k].replace('!', '');
+    if (tipo.indexOf('id:') === 0 || tipo.indexOf('lista:') === 0) return antigo[k] || '';
+    const r = lerCampoCad_(tipo, antigo[k]);
+    return r.erro ? antigo[k] : r.valor;
+  };
+  const mudou = Object.keys(def.campos).filter(function (k) { return String(comoAntes(k)) !== String(v[k]); });
+  if (!mudou.length) return { ok: false, erro: 'Nada foi alterado.' };
+
+  const tz = fuso_();
+  const hoje = Utilities.formatDate(new Date(), tz, 'dd/MM/yyyy');
+  if (def.versao && mudou.some(function (k) { return def.versao.indexOf(k) >= 0; })) {
+    // nova versão: a nova começa hoje (ou na data escolhida, se for depois); a antiga é desativada
+    if (nome === 'prescricao' && chaveDia_(v.data_inicio) < chaveDia_(hoje)) v.data_inicio = hoje;
+    const id = inserirCadastro_(nome, v);
+    gravarCampos_(t, antigo._linha, {
+      ativo: false,
+      observacao: textoLivre_(((antigo.observacao ? antigo.observacao + ' · ' : '') + 'Substituída por ' + id + ' em ' + hoje).slice(0, 500)),
+    });
+    return Object.assign(cadastros_(u), { id: id, nova_versao: true,
+      mensagem: 'Nova versão ' + id + ' criada; ' + antigo.id + ' foi desativada (fica no histórico).' });
+  }
+
+  const campos = {};
+  mudou.forEach(function (k) { campos[k] = paraPlanilha_(def.campos[k], v[k]); });
+  gravarCampos_(t, antigo._linha, campos);
+  return Object.assign(cadastros_(u), { id: antigo.id, mensagem: 'Alterado.' });
+}
+
+/** Desativar ("remover") ou reativar. dados: { tabela, id, ativo: true|false } */
+function cadastroAtivo_(u, dados) {
+  if (soAdminCad_(u)) return soAdminCad_(u);
+  const nome = dados.tabela;
+  const def = CADASTROS_[nome];
+  if (!def) return { ok: false, erro: 'Cadastro desconhecido.' };
+  const t = tabela_(nome);
+  const l = t.linhas.filter(function (x) { return x.id === dados.id; })[0];
+  if (!l) return { ok: false, erro: 'Não achei esse cadastro. Atualize a tela.' };
+  const ativar = dados.ativo === true;
+  if (ativo_(l.ativo) === ativar) return Object.assign(cadastros_(u), { id: l.id });
+
+  if (!ativar) {
+    for (const d of DEPENDENTES_[nome] || []) {
+      const n = tabela_(d[0]).linhas.filter(function (x) { return ativo_(x.ativo) && x[d[1]] === l.id; }).length;
+      if (n) return { ok: false, erro: 'Em uso por ' + n + ' ' + d[2] + '. Desative antes.' };
+    }
+  } else {
+    for (const k of Object.keys(def.campos)) {
+      const tipo = def.campos[k].replace('!', '');
+      if (tipo.indexOf('id:') !== 0 || !l[k]) continue;
+      const ref = indexar_(tabela_(tipo.slice(3)).linhas)[l[k]];
+      if (!ref || !ativo_(ref.ativo)) return { ok: false, erro: ROTULOS_CAD_[k] + ' (' + l[k] + ') está desativado: reative antes.' };
+    }
+    if (def.unico && t.linhas.some(function (x) {
+      return ativo_(x.ativo) && x.id !== l.id && String(x[def.unico]).trim().toLowerCase() === String(l[def.unico]).trim().toLowerCase();
+    })) return { ok: false, erro: 'Já existe um cadastro ativo com esse nome.' };
+  }
+  gravarCampos_(t, l._linha, { ativo: ativar });
+  return Object.assign(cadastros_(u), { id: l.id, mensagem: ativar ? 'Reativado.' : 'Desativado (fica no histórico).' });
 }
 
 // ---------------------------------------------------------------- leitura e gravação das abas de dados
