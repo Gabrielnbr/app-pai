@@ -15,3 +15,5 @@ Este repositório tem **só código**. Nenhum dado de saúde, planilha, e-mail o
 3. GitHub: Settings → Pages → branch `main`, pasta `/ (root)`.
 
 Mudou o `Codigo.gs`? Implantar → Gerenciar implantações → editar → **Nova versão**.
+
+Mudou `app.js` ou `estilo.css`? Aumente o `?v=` deles no `index.html` (senão o navegador usa a cópia antiga por até 10 min).
