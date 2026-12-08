@@ -115,9 +115,11 @@ async function processarFila() {
       }
       if (!r.ok && r.sair) return; // sessão venceu: a fila espera o próximo login
       gravarJson(CH_FILA, fila().filter((x) => x.uid !== item.uid));
-      if (r.ok && r.hoje) ultimaTela = r;
-      else if (r.ok && r.repetido) recarregar = true;
-      else {
+      if (r.ok) {
+        if (r.hoje) ultimaTela = r;           // dose: a resposta já traz a tela Hoje atualizada
+        else if (r.repetido) recarregar = true;
+        // sinais, hídrico, evacuação: salvo; nada a redesenhar
+      } else {
         gravarJson(CH_RECUSADOS, [...recusados(), { ...item, erro: r.erro, quando: Date.now() }]);
         avisar('Um registro NÃO foi salvo: ' + r.erro + ' (veja em Envios)', 10);
         recarregar = true;
