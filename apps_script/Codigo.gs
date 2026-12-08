@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.7.2';
+const VERSAO = '0.8.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const COLUNAS_ACESSO_EXTRAS = ['email', 'data_nascimento'];   // para refazer a senha sozinho; criadas pelo menu se faltarem
@@ -41,7 +41,7 @@ const DESTAQUES_SINAIS = {      // T5: valores que aparecem em destaque no hist�
 // relidas quando alguém as edita na planilha (onEdit) ou quando o app grava nelas; no máximo a cada CACHE_MIN.
 // A aba administracao é sempre lida da planilha.
 const ABAS_EM_CACHE = ['acesso', 'paciente', 'equipe', 'medicamento', 'prescricao', 'prescricao_horario', 'escala',
-  'especialidade', 'agenda_recorrente'];
+  'especialidade', 'agenda_recorrente', 'unidade_concentracao', 'unidade_apresentacao', 'forma_farmaceutica'];
 const CACHE_MIN = 30;
 let MEMO_ = {};       // tabelas já lidas nesta execução
 let PLANILHA_ = null;
@@ -899,12 +899,17 @@ function inserirEscala_(u, esc, linha, substituiId, motivo) {
 const CADASTROS_ = {
   paciente: { prefixo: 'PAC', unico: 'nome', campos: { nome: 'texto!', data_nascimento: 'data', observacao: 'texto' } },
   especialidade: { prefixo: 'ESP', unico: 'nome', campos: { nome: 'texto!' } },
+  // listas que o admin mantém (D18); o remédio e a prescrição guardam o NOME escolhido (texto legível na planilha)
+  unidade_concentracao: { prefixo: 'UCO', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
+  unidade_apresentacao: { prefixo: 'UAP', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
+  forma_farmaceutica: { prefixo: 'FRM', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
   equipe: { prefixo: 'EQP', unico: 'nome',
     campos: { nome: 'texto!', funcao: 'lista:funcao!', especialidade_id: 'id:especialidade', email: 'email' } },
-  medicamento: { prefixo: 'MED', campos: { nome: 'texto!', concentracao_valor: 'numero', concentracao_unidade: 'texto',
-    por_quantidade: 'numero', por_unidade: 'texto', forma: 'texto', observacao: 'texto' } },
+  medicamento: { prefixo: 'MED', campos: { nome: 'texto!', concentracao_valor: 'numero',
+    concentracao_unidade: 'nome:unidade_concentracao', por_quantidade: 'numero', por_unidade: 'nome:unidade_apresentacao',
+    forma: 'nome:forma_farmaceutica', observacao: 'texto' } },
   prescricao: { prefixo: 'PRE', campos: { paciente_id: 'id:paciente!', medicamento_id: 'id:medicamento!',
-    tipo: 'lista:tipo_prescricao!', dose: 'numero!', unidade: 'texto!', via: 'texto!', posologia: 'texto',
+    tipo: 'lista:tipo_prescricao!', dose: 'numero!', unidade: 'nome:unidade_concentracao|unidade_apresentacao!', via: 'texto!', posologia: 'texto',
     horarios: 'horarios', data_inicio: 'data!', data_fim: 'data', observacao: 'texto' },
     versao: ['paciente_id', 'medicamento_id', 'tipo', 'dose', 'unidade', 'via', 'horarios'] },
   agenda_recorrente: { prefixo: 'AGR', campos: { profissional_id: 'id:equipe!', dia_semana: 'lista:dia_semana!',
@@ -936,7 +941,23 @@ const DEPENDENTES_ = {
   medicamento: [['prescricao', 'medicamento_id', 'prescrição(ões) ativa(s)']],
   especialidade: [['equipe', 'especialidade_id', 'pessoa(s) ativa(s) da equipe']],
   equipe: [['agenda_recorrente', 'profissional_id', 'atendimento(s) fixo(s) ativo(s)']],
+  // listas: o uso é pelo nome (4º item)
+  unidade_concentracao: [['medicamento', 'concentracao_unidade', 'remédio(s) ativo(s)', 'nome'],
+    ['prescricao', 'unidade', 'prescrição(ões) ativa(s)', 'nome']],
+  unidade_apresentacao: [['medicamento', 'por_unidade', 'remédio(s) ativo(s)', 'nome'],
+    ['prescricao', 'unidade', 'prescrição(ões) ativa(s)', 'nome']],
+  forma_farmaceutica: [['medicamento', 'forma', 'remédio(s) ativo(s)', 'nome']],
 };
+
+/** Algum cadastro ativo ainda usa esta linha? Devolve a mensagem, ou '' se ninguém usa. */
+function emUso_(nome, linha) {
+  for (const d of DEPENDENTES_[nome] || []) {
+    const alvo = d[3] === 'nome' ? linha.nome : linha.id;
+    const n = tabela_(d[0]).linhas.filter(function (x) { return ativo_(x.ativo) && x[d[1]] === alvo; }).length;
+    if (n) return 'Em uso por ' + n + ' ' + d[2] + '.';
+  }
+  return '';
+}
 
 function soAdminCad_(u) {
   return u.perfil !== 'admin' ? { ok: false, erro: 'Só um admin mexe nos cadastros.' } : null;
@@ -945,6 +966,7 @@ function soAdminCad_(u) {
 /** Todas as linhas (ativas e inativas) de todos os cadastros; prescrição vem com os horários ("08:00, 20:00"). */
 function cadastros_(u) {
   if (soAdminCad_(u)) return soAdminCad_(u);
+  garantirListas_();
   const horarios = {};
   tabela_('prescricao_horario').linhas.forEach(function (h) {
     const hm = lerHorario_(h.horario);
@@ -998,6 +1020,12 @@ function lerCampoCad_(tipo, bruto) {
     return { valor: lista.sort().join(', ') };
   }
   if (tipo.indexOf('lista:') === 0) return LISTAS_CAD_[tipo.slice(6)].indexOf(s) >= 0 ? { valor: s } : { erro: 'opção inválida' };
+  if (tipo.indexOf('nome:') === 0) {
+    const existe = tipo.slice(5).split('|').some(function (aba) {
+      return tabela_(aba).linhas.some(function (l) { return ativo_(l.ativo) && l.nome === s; });
+    });
+    return existe ? { valor: s } : { erro: '"' + s + '" não está na lista (cadastre em Cadastros)' };
+  }
   if (tipo.indexOf('id:') === 0) {
     const l = indexar_(tabela_(tipo.slice(3)).linhas)[s];
     return l && ativo_(l.ativo) ? { valor: s } : { erro: 'escolha um item ativo da lista' };
@@ -1013,7 +1041,8 @@ function conferirCadastro_(nome, campos, antigo) {
     const tipo = def.campos[k].replace('!', '');
     const obrigatorio = /!$/.test(def.campos[k]);
     // referência a item que ficou inativo depois: mantida se não mudou
-    const r = antigo && tipo.indexOf('id:') === 0 && String(campos[k] || '').trim() === antigo[k]
+    const ref = tipo.indexOf('id:') === 0 || tipo.indexOf('nome:') === 0;
+    const r = antigo && ref && String(campos[k] || '').trim() === antigo[k]
       ? { valor: antigo[k] } : lerCampoCad_(tipo, campos[k]);
     if (r.erro) return { erro: ROTULOS_CAD_[k] + ': ' + r.erro + '.' };
     if (obrigatorio && r.valor === '') return { erro: 'Preencha: ' + ROTULOS_CAD_[k] + '.' };
@@ -1082,6 +1111,7 @@ function inserirCadastro_(nome, v) {
  */
 function cadastroSalvar_(u, dados) {
   if (soAdminCad_(u)) return soAdminCad_(u);
+  garantirListas_();
   const nome = dados.tabela;
   const def = CADASTROS_[nome];
   if (!def) return { ok: false, erro: 'Cadastro desconhecido.' };
@@ -1113,12 +1143,15 @@ function cadastroSalvar_(u, dados) {
   // o que mudou (comparando já no mesmo formato)
   const comoAntes = function (k) {
     const tipo = def.campos[k].replace('!', '');
-    if (tipo.indexOf('id:') === 0 || tipo.indexOf('lista:') === 0) return antigo[k] || '';
+    if (/^(id|lista|nome):/.test(tipo)) return antigo[k] || '';
     const r = lerCampoCad_(tipo, antigo[k]);
     return r.erro ? antigo[k] : r.valor;
   };
   const mudou = Object.keys(def.campos).filter(function (k) { return String(comoAntes(k)) !== String(v[k]); });
   if (!mudou.length) return { ok: false, erro: 'Nada foi alterado.' };
+  if (def.porNome && mudou.indexOf('nome') >= 0 && emUso_(nome, antigo)) {
+    return { ok: false, erro: emUso_(nome, antigo) + ' Para trocar o nome, cadastre o novo e desative este depois.' };
+  }
   const vazio = function (x) { return x === '' || x === undefined ? '(vazio)' : x; };
   const mudancas = mudou.map(function (k) { return ROTULOS_CAD_[k] + ': ' + vazio(comoAntes(k)) + ' → ' + vazio(v[k]); }).join('; ');
 
@@ -1148,6 +1181,7 @@ function cadastroSalvar_(u, dados) {
 /** Desativar ("remover") ou reativar. dados: { tabela, id, ativo: true|false } */
 function cadastroAtivo_(u, dados) {
   if (soAdminCad_(u)) return soAdminCad_(u);
+  garantirListas_();
   const nome = dados.tabela;
   const def = CADASTROS_[nome];
   if (!def) return { ok: false, erro: 'Cadastro desconhecido.' };
@@ -1158,10 +1192,8 @@ function cadastroAtivo_(u, dados) {
   if (ativo_(l.ativo) === ativar) return Object.assign(cadastros_(u), { id: l.id });
 
   if (!ativar) {
-    for (const d of DEPENDENTES_[nome] || []) {
-      const n = tabela_(d[0]).linhas.filter(function (x) { return ativo_(x.ativo) && x[d[1]] === l.id; }).length;
-      if (n) return { ok: false, erro: 'Em uso por ' + n + ' ' + d[2] + '. Desative antes.' };
-    }
+    const uso = emUso_(nome, l);
+    if (uso) return { ok: false, erro: uso + ' Desative antes.' };
   } else {
     for (const k of Object.keys(def.campos)) {
       const tipo = def.campos[k].replace('!', '');
@@ -1185,14 +1217,34 @@ function cadastroAtivo_(u, dados) {
 
 const ABAS_AUTOMATICAS_ = {
   log_cadastros: ['id', 'data_hora', 'usuario', 'tabela', 'registro_id', 'acao', 'detalhe'],
+  unidade_concentracao: ['id', 'nome', 'ativo'],
+  unidade_apresentacao: ['id', 'nome', 'ativo'],
+  forma_farmaceutica: ['id', 'nome', 'ativo'],
 };
+
+/** Valores com que a aba nasce (os que eram fixos no app até a 0.7). Depois, o admin acrescenta pela tela Cadastros. */
+const SEMENTES_ = {
+  unidade_concentracao: ['mcg', 'mg', 'g', 'unidades internacionais', 'mEq', '%'],
+  unidade_apresentacao: ['comprimido', 'cápsula', 'ml', 'gota', 'sachê', 'aplicação', 'jato'],
+  forma_farmaceutica: ['Comprimido', 'Cápsula', 'Gotas', 'Xarope/Solução', 'Granulado/Pó', 'Injetável', 'Pomada/Creme',
+    'Inalatório', 'Outro'],
+};
+
+/** Cria as abas de listas que faltarem (confere a cada 6 h; a marca fica no cache). */
+function garantirListas_() {
+  const cache = CacheService.getScriptCache();
+  if (cache.get('listas_ok')) return;
+  Object.keys(SEMENTES_).forEach(function (nome) { abaAutomatica_(nome); });
+  cache.put('listas_ok', '1', 6 * 3600);
+}
 
 /** { aba, cab } da aba automática, criando o que faltar. */
 function abaAutomatica_(nome) {
   if (MEMO_['auto_' + nome]) return MEMO_['auto_' + nome];
   const colunas = ABAS_AUTOMATICAS_[nome];
   let aba = planilha_().getSheetByName(nome);
-  if (!aba) {
+  const nova = !aba;
+  if (nova) {
     aba = planilha_().insertSheet(nome);
     aba.setFrozenRows(1);
   }
@@ -1205,6 +1257,14 @@ function abaAutomatica_(nome) {
     cab = cab.concat(faltam);
   }
   MEMO_['auto_' + nome] = { aba: aba, cab: cab };
+  if (nova && SEMENTES_[nome]) {
+    const prefixo = CADASTROS_[nome].prefixo;
+    aba.getRange(2, 1, SEMENTES_[nome].length, cab.length).setValues(SEMENTES_[nome].map(function (valor, i) {
+      const id = prefixo + '-' + ('00' + (i + 1)).slice(-3);
+      return cab.map(function (c) { return c === 'id' ? id : c === 'nome' ? textoLivre_(valor) : c === 'ativo' ? true : ''; });
+    }));
+    esquecerAba_(nome);
+  }
   return MEMO_['auto_' + nome];
 }
 

@@ -650,10 +650,6 @@ function desenharEnvios() {
 const LISTAS = {
   tipoHidrico: ['Água', 'Suco', 'Leite', 'Sopa/Alimento líquido', 'Soro/Hidratação EV', 'Dieta enteral', 'Urina', 'Vômito', 'Drenagem', 'Outro'],
   corFezes: ['Marrom', 'Amarelada', 'Esverdeada', 'Escura/Preta', 'Clara/Esbranquiçada', 'Com sangue'],
-  unidadeConc: ['mcg', 'mg', 'g', 'unidades internacionais'],
-  porUnidade: ['comprimido', 'cápsula', 'ml', 'gota', 'aplicação', 'jato'],
-  forma: ['Comprimido', 'Cápsula', 'Gotas', 'Xarope/Solução', 'Injetável', 'Pomada/Creme', 'Inalatório', 'Outro'],
-  unidadeDose: ['comprimido', 'cápsula', 'gotas', 'ml', 'mg', 'mcg', 'g', 'unidades internacionais', 'aplicação', 'jato'],
   via: ['Oral', 'Sublingual', 'Subcutânea', 'Intramuscular', 'Endovenosa', 'Tópica', 'Inalatória', 'Sonda', 'Retal', 'Outra'],
   funcao: ['Técnico(a) de enfermagem', 'Enfermeiro(a)', 'Cuidador(a)', 'Familiar', 'Médico(a)', 'Terapeuta'],
 };
@@ -887,16 +883,36 @@ function opcoesCad(tabela, atual, filtro = () => true) {
     .sort((a, b) => a.texto.localeCompare(b.texto, 'pt-BR'));
 }
 
+/** Nomes ativos de uma ou mais listas, na ordem da aba (+ o atual, se saiu da lista, para não sumir na edição). */
+function nomesLista(tabelas, atual) {
+  const nomes = [];
+  for (const t of tabelas) {
+    for (const l of (cad.dados && cad.dados[t]) || []) if (l.ativo && !nomes.includes(l.nome)) nomes.push(l.nome);
+  }
+  if (atual && !nomes.includes(atual)) nomes.push(atual);
+  return nomes;
+}
+
+/** Cadastro de uma lista simples (só o nome). */
+const listaSimples = (titulo, singular, icone, nota) => ({
+  titulo, singular, icone, nota, feminino: true, cartao: (l) => l.nome,
+  campos: [{ nome: 'nome', rotulo: 'Nome', ordenar: true }],
+});
+
 const CAD_UI = {
   medicamento: {
     titulo: 'Remédios', singular: 'remédio', icone: '💊', cartao: textoRemedio,
     campos: [
       { nome: 'nome', rotulo: 'Nome', exemplo: 'Ex.: Losartana', ordenar: true },
       { nome: 'concentracao_valor', rotulo: 'Concentração', tipo: 'numero', meia: true, exemplo: '50', ordenar: true },
-      { nome: 'concentracao_unidade', rotulo: 'Unidade', tipo: 'lista', opcoes: LISTAS.unidadeConc, meia: true, filtro: true },
+      { nome: 'concentracao_unidade', rotulo: 'Unidade', tipo: 'lista', meia: true, filtro: true,
+        opcoes: (l) => nomesLista(['unidade_concentracao'], l.concentracao_unidade) },
       { nome: 'por_quantidade', rotulo: 'Por', tipo: 'numero', valor: '1', meia: true },
-      { nome: 'por_unidade', rotulo: 'Unidade', tipo: 'lista', opcoes: LISTAS.porUnidade, meia: true, filtro: true },
-      { nome: 'forma', rotulo: 'Forma', tipo: 'lista', opcoes: LISTAS.forma, filtro: true, ordenar: true },
+      { nome: 'por_unidade', rotulo: 'Unidade', tipo: 'lista', meia: true, filtro: true,
+        opcoes: (l) => nomesLista(['unidade_apresentacao'], l.por_unidade) },
+      { nome: 'forma', rotulo: 'Forma', tipo: 'lista', filtro: true, ordenar: true,
+        opcoes: (l) => nomesLista(['forma_farmaceutica'], l.forma),
+        ajuda: 'Falta uma unidade ou forma? Cadastre nas abas “Unid. de concentração”, “Unid. de apresentação” ou “Formas”.' },
       { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
     ],
   },
@@ -910,7 +926,8 @@ const CAD_UI = {
       { nome: 'medicamento_id', rotulo: 'Remédio', tipo: 'lista', ref: 'medicamento', opcoes: (l) => opcoesCad('medicamento', l.medicamento_id), filtro: true, ordenar: true },
       { nome: 'tipo', rotulo: 'Tipo', tipo: 'botoes', opcoes: ['Regular', 'Esporádica'], ajuda: 'Esporádica = “se necessário”, sem horários', filtro: true },
       { nome: 'dose', rotulo: 'Dose', tipo: 'numero', meia: true, ordenar: true },
-      { nome: 'unidade', rotulo: 'Unidade', tipo: 'lista', opcoes: LISTAS.unidadeDose, meia: true, filtro: true },
+      { nome: 'unidade', rotulo: 'Unidade', tipo: 'lista', meia: true, filtro: true,
+        opcoes: (l) => nomesLista(['unidade_apresentacao', 'unidade_concentracao'], l.unidade) },
       { nome: 'via', rotulo: 'Via', tipo: 'lista', opcoes: LISTAS.via, filtro: true },
       { nome: 'horarios', rotulo: 'Horários', exemplo: 'Ex.: 08:00, 20:00', ajuda: 'Só na Regular', ordenar: true },
       { nome: 'posologia', rotulo: 'Orientação', exemplo: 'Ex.: 12/12h; se febre ≥ 37,8 °C' },
@@ -960,6 +977,11 @@ const CAD_UI = {
       { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
     ],
   },
+  unidade_concentracao: listaSimples('Unid. de concentração', 'unidade', '⚖️',
+    'Quanto de substância: o “600 mg” de “600 mg por sachê”. Nome em uso por um remédio não muda: cadastre o novo e desative o antigo.'),
+  unidade_apresentacao: listaSimples('Unid. de apresentação', 'unidade', '📦',
+    'Em que o remédio vem e se dá: o “sachê” de “600 mg por sachê” (comprimido, ml, gota…). Também aparece na dose da prescrição.'),
+  forma_farmaceutica: listaSimples('Formas', 'forma', '💠', 'Forma do remédio: comprimido, gotas, granulado…'),
 };
 
 /** Texto que a pessoa vê de um campo (nome no lugar do id). */
