@@ -206,20 +206,67 @@ const DESENHAR = {
   'tela-envios': () => desenharEnvios(),
 };
 
+// Cada tela tem um endereço próprio (…/app-pai/#escala), na mesma página: o "voltar" do aparelho volta de tela
+// em vez de sair do app, e a fila de envio e os dados em memória continuam (não recarrega nada).
+const ENDERECO = {
+  'tela-hoje': 'hoje', 'tela-registrar': 'registrar', 'tela-historico': 'historico',
+  'tela-escala': 'escala', 'tela-cadastros': 'cadastros', 'tela-envios': 'envios',
+};
+const telaDoEndereco = () => Object.keys(ENDERECO).find((t) => location.hash === '#' + ENDERECO[t]);
+
 function mostrarTela(id) {
   if (id === 'tela-cadastros' && !ehAdmin()) id = 'tela-hoje';
   telaAtual = id;
   for (const t of document.querySelectorAll('main > section')) t.hidden = t.id !== id;
   for (const b of document.querySelectorAll('#menu button')) b.classList.toggle('ativo', b.dataset.tela === id);
   $('menu').hidden = false;
+  if (location.hash !== '#' + ENDERECO[id]) history.replaceState(history.state, '', '#' + ENDERECO[id]);
   if (DESENHAR[id]) DESENHAR[id]();
   window.scrollTo(0, 0);
 }
 
-for (const b of document.querySelectorAll('#menu button')) {
-  b.addEventListener('click', () => mostrarTela(b.dataset.tela));
+/** Menu: troca o endereço; o 'hashchange' mostra a tela. Com formulário aberto, o endereço novo toma o lugar dele. */
+function irPara(id) {
+  const alvo = '#' + ENDERECO[id];
+  if (location.hash === alvo) { camadaAberta = null; mostrarTela(id); }
+  else if (history.state && history.state.camada) location.replace(alvo);
+  else location.hash = alvo;
 }
-$('conexao').addEventListener('click', () => mostrarTela('tela-envios'));
+
+window.addEventListener('hashchange', () => {
+  camadaAberta = null;
+  if (!lerSessao() || !estado) return;     // sem login: fica no login
+  mostrarTela(telaDoEndereco() || 'tela-hoje');
+});
+
+// Formulário ou janela aberta por cima da tela ("camada"): ganha um passo no histórico do navegador, para o
+// "voltar" do aparelho fechar só ela.
+let camadaAberta = null;
+
+/** Abre a camada; devolve a função que o app usa para fechá-la (Voltar, Salvar), que também desfaz o passo. */
+function abrirCamada(fechar) {
+  if (!(history.state && history.state.camada)) history.pushState({ camada: true }, '');
+  camadaAberta = fechar;
+  return function fecharPeloApp(...args) {
+    if (camadaAberta === fechar) {
+      camadaAberta = null;
+      if (history.state && history.state.camada) history.back();
+    }
+    return fechar(...args);
+  };
+}
+
+window.addEventListener('popstate', () => {
+  if (history.state && history.state.camada) return;
+  const fechar = camadaAberta;
+  camadaAberta = null;
+  if (fechar) fechar();                    // "voltar" do aparelho com formulário aberto: fecha o formulário
+});
+
+for (const b of document.querySelectorAll('#menu button')) {
+  b.addEventListener('click', () => irPara(b.dataset.tela));
+}
+$('conexao').addEventListener('click', () => irPara('tela-envios'));
 
 // ---------------------------------------------------------------- login
 
@@ -229,6 +276,7 @@ function mostrarSo(id) {
 
 function mostrarLogin(mensagem = '', aviso = '') {
   telaAtual = 'tela-hoje';
+  camadaAberta = null;
   $('quem').hidden = true;
   $('menu').hidden = true;
   $('login-erro').textContent = mensagem;
@@ -253,15 +301,18 @@ function esconderSenhas(form) {
 
 // ---------------------------------------------------------------- refazer a senha
 
+let fecharSenha = () => mostrarLogin();
+
 $('btn-refazer').addEventListener('click', () => {
   $('form-senha').reset();
   esconderSenhas($('form-senha'));
   $('senha-erro').textContent = '';
   mostrarSo('tela-senha');
+  fecharSenha = abrirCamada((aviso = '') => mostrarLogin('', aviso));   // o "voltar" do aparelho volta ao login
   $('senha-email').focus();
 });
 
-$('btn-senha-voltar').addEventListener('click', () => mostrarLogin());
+$('btn-senha-voltar').addEventListener('click', () => fecharSenha());
 
 $('form-senha').addEventListener('submit', async (ev) => {
   ev.preventDefault();
@@ -286,7 +337,7 @@ $('form-senha').addEventListener('submit', async (ev) => {
     esconderSenhas(ev.target);
     $('login-usuario').value = r.usuario || '';
     $('login-senha').value = '';
-    mostrarLogin('', 'Senha trocada. Entre com a nova senha.');
+    fecharSenha('Senha trocada. Entre com a nova senha.');
   } catch (err) {
     erro.textContent = 'Sem conexão com o servidor. ' + err.message;
   } finally {
@@ -492,9 +543,13 @@ function abrirDose(tipo, dose) {
   $('dose-obs-rotulo').textContent = tipo === 'dei' ? 'Observação (opcional)' : 'Motivo (obrigatório)';
   $('dose-erro').textContent = '';
   $('dlg-dose').showModal();
+  fecharDose = abrirCamada(() => $('dlg-dose').close());
 }
 
-$('dose-cancelar').addEventListener('click', () => $('dlg-dose').close());
+let fecharDose = () => $('dlg-dose').close();
+$('dose-cancelar').addEventListener('click', () => fecharDose());
+// Fechou sozinha (tecla Esc ou o "voltar" do Android fechando a janela): desfaz o passo no histórico.
+$('dlg-dose').addEventListener('close', () => fecharDose());
 
 $('dose-prescricao').addEventListener('change', () => {
   const p = estado.esporadicas.find((x) => x.id === $('dose-prescricao').value);
@@ -545,7 +600,7 @@ $('form-dose').addEventListener('submit', (ev) => {
 
   gravarTexto(CH_RESPONSAVEL, dados.responsavel_id);
   enfileirar(tipo === 'esporadica' ? 'dose_esporadica' : 'registrar_dose', dados, descricao);
-  $('dlg-dose').close();
+  fecharDose();
   desenharHoje(estado);
   avisar('Registrado ✓', 2);
 });
@@ -646,7 +701,8 @@ function campo(c) {
  * Formulário a partir da descrição. Com `acao`, grava pela fila; sem, é molde (Salvar só avisa).
  * `inicial`: valores para já vir preenchido (correção). `spec.salvar(form, erro, voltar)` troca o salvar padrão.
  */
-function formulario(spec, voltar, inicial = null) {
+function formulario(spec, aoVoltar, inicial = null) {
+  const voltar = abrirCamada(aoVoltar);
   const grava = !!spec.acao;
   const podeSalvar = !grava || estado.pode_registrar;
   const form = el('form', { class: 'cartao formulario', novalidate: true },
@@ -1149,16 +1205,18 @@ function abrirCancelar(p, d) {
 
 (async function iniciar() {
   if (!lerSessao()) return mostrarLogin();
+  const pedida = telaDoEndereco() || 'tela-hoje';   // abriu por um endereço (…#escala): vai direto para ela
   const guardado = lerJson(CH_HOJE, null);
   if (guardado) {           // mostra na hora a última lista guardada e atualiza por trás
     estado = guardado.r;
     mostrarUsuario(estado.usuario);
-    mostrarTela('tela-hoje');
+    mostrarTela(pedida);
   }
   const r = await carregarHoje(!!guardado);
   if (!guardado) {
     if (!r) return mostrarLogin('Sem conexão com o servidor. Tente de novo.');
     if (!r.ok && !r.sair) return mostrarLogin(r.erro);
+    if (r.ok && pedida !== 'tela-hoje') mostrarTela(pedida);
   }
   processarFila();
 })();
