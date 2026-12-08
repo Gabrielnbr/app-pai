@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.2.0';
+const VERSAO = '0.2.1';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const PERFIS = ['admin', 'enfermagem', 'leitura'];
@@ -25,6 +25,14 @@ const RETROATIVO_HORAS = 48;    // D3: enfermagem lança até 48 h para trás; m
 const ATRASO_OBS_MIN = 60;      // D4: lançado mais de 1 h depois de dado exige observação
 const FUNCOES_FORA_DA_DOSE = ['Médico(a)', 'Terapeuta'];
 
+// Velocidade: cada leitura de aba custa ~0,5 s. As abas de cadastro ficam guardadas no cache do Apps Script e são
+// relidas quando alguém as edita na planilha (onEdit) ou quando o app grava nelas; no máximo a cada CACHE_MIN.
+// A aba administracao é sempre lida da planilha.
+const ABAS_EM_CACHE = ['acesso', 'paciente', 'equipe', 'medicamento', 'prescricao', 'prescricao_horario', 'escala'];
+const CACHE_MIN = 30;
+let MEMO_ = {};       // tabelas já lidas nesta execução
+let PLANILHA_ = null;
+
 // ---------------------------------------------------------------- entrada HTTP
 
 function doGet() {
@@ -32,6 +40,7 @@ function doGet() {
 }
 
 function doPost(e) {
+  MEMO_ = {};
   let pedido;
   try {
     pedido = JSON.parse(e.postData.contents);
@@ -63,7 +72,12 @@ const ACOES_ = {
     return { ok: true };
   },
   hoje: function (u) {
-    gerarDosesDoDia_(u);
+    const cache = CacheService.getScriptCache();
+    const chaveHoje = Utilities.formatDate(new Date(), fuso_(), 'yyyyMMdd');
+    if (cache.get('doses_geradas') !== chaveHoje) {   // gera uma vez por dia (ou de novo se a prescrição mudar)
+      gerarDosesDoDia_(u);
+      cache.put('doses_geradas', chaveHoje, 6 * 3600);
+    }
     return montarHoje_(u);
   },
   registrar_dose: registrarDose_,
@@ -327,9 +341,8 @@ function semPermissao_(u) {
 
 /** Lê uma aba como lista de objetos { coluna: texto }, usando o texto que aparece na célula. */
 function tabela_(nome) {
-  const aba = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(nome);
-  if (!aba) throw new Error('Falta a aba "' + nome + '" na planilha.');
-  const valores = aba.getDataRange().getDisplayValues();
+  if (MEMO_[nome]) return MEMO_[nome];
+  const valores = valoresAba_(nome);
   const cab = valores[0].map(function (c) { return String(c).trim(); });
   const linhas = [];
   valores.slice(1).forEach(function (v, i) {
@@ -337,7 +350,52 @@ function tabela_(nome) {
     cab.forEach(function (c, j) { if (c) o[c] = String(v[j] == null ? '' : v[j]).trim(); });
     if (o.id) linhas.push(o);
   });
-  return { aba: aba, cab: cab, linhas: linhas };
+  const t = { nome: nome, cab: cab, linhas: linhas };
+  Object.defineProperty(t, 'aba', { get: function () { return abaObrigatoria_(nome); } });
+  MEMO_[nome] = t;
+  return t;
+}
+
+/** Valores (como aparecem na tela) de uma aba; as abas de cadastro vêm do cache quando possível. */
+function valoresAba_(nome) {
+  const emCache = ABAS_EM_CACHE.indexOf(nome) >= 0;
+  const cache = CacheService.getScriptCache();
+  if (emCache) {
+    if (!MEMO_._cache) MEMO_._cache = cache.getAll(ABAS_EM_CACHE.map(function (n) { return 'aba_' + n; }));
+    const guardado = MEMO_._cache['aba_' + nome];
+    if (guardado) return JSON.parse(guardado);
+  }
+  const valores = abaObrigatoria_(nome).getDataRange().getDisplayValues();
+  if (emCache) {
+    try { cache.put('aba_' + nome, JSON.stringify(valores), CACHE_MIN * 60); } catch (e) { /* aba grande demais: sem cache */ }
+  }
+  return valores;
+}
+
+function abaObrigatoria_(nome) {
+  const aba = planilha_().getSheetByName(nome);
+  if (!aba) throw new Error('Falta a aba "' + nome + '" na planilha.');
+  return aba;
+}
+
+function planilha_() {
+  if (!PLANILHA_) PLANILHA_ = SpreadsheetApp.getActiveSpreadsheet();
+  return PLANILHA_;
+}
+
+/** Esquece o que está guardado de uma aba (nesta execução e no cache). */
+function esquecerAba_(nome) {
+  delete MEMO_[nome];
+  if (MEMO_._cache) delete MEMO_._cache['aba_' + nome];
+  if (ABAS_EM_CACHE.indexOf(nome) >= 0) CacheService.getScriptCache().remove('aba_' + nome);
+  if (nome === 'prescricao' || nome === 'prescricao_horario') CacheService.getScriptCache().remove('doses_geradas');
+}
+
+/** Gatilho simples: editar uma aba de cadastro na planilha faz o app reler essa aba. */
+function onEdit(e) {
+  try {
+    if (e && e.range) esquecerAba_(e.range.getSheet().getName());
+  } catch (err) { /* nunca atrapalhar quem está editando */ }
 }
 
 function indexar_(linhas) {
@@ -353,6 +411,9 @@ function gravarCampos_(t, numLinha, campos) {
     if (j < 0) throw new Error('A aba "' + t.aba.getName() + '" não tem a coluna ' + c);
     t.aba.getRange(numLinha, j + 1).setValue(campos[c]);
   });
+  const o = t.linhas.filter(function (l) { return l._linha === numLinha; })[0];
+  if (o) Object.keys(campos).forEach(function (c) { o[c] = String(campos[c]); });
+  if (ABAS_EM_CACHE.indexOf(t.nome) >= 0) esquecerAba_(t.nome);
 }
 
 /** Acrescenta linhas no fim da aba, cada valor na coluna do mesmo nome. */
@@ -360,11 +421,20 @@ function inserirLinhas_(t, objetos) {
   const matriz = objetos.map(function (o) {
     return t.cab.map(function (c) { return o[c] === undefined || o[c] === null ? '' : o[c]; });
   });
-  t.aba.getRange(t.aba.getLastRow() + 1, 1, matriz.length, t.cab.length).setValues(matriz);
+  const aba = t.aba;
+  const primeira = aba.getLastRow() + 1;
+  aba.getRange(primeira, 1, matriz.length, t.cab.length).setValues(matriz);
+  objetos.forEach(function (o, i) {
+    const l = { _linha: primeira + i };
+    t.cab.forEach(function (c) { if (c) l[c] = o[c] === undefined || o[c] === null ? '' : String(o[c]); });
+    t.linhas.push(l);
+  });
+  if (ABAS_EM_CACHE.indexOf(t.nome) >= 0) esquecerAba_(t.nome);
 }
 
 function fuso_() {
-  return SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  if (!MEMO_._fuso) MEMO_._fuso = planilha_().getSpreadsheetTimeZone();
+  return MEMO_._fuso;
 }
 
 function ativo_(v) {
@@ -475,7 +545,7 @@ function publico_(u) {
 // ---------------------------------------------------------------- aba acesso
 
 function abaAcesso_() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = planilha_();
   let aba = ss.getSheetByName(ABA_ACESSO);
   if (!aba) {
     aba = ss.insertSheet(ABA_ACESSO);
@@ -486,8 +556,13 @@ function abaAcesso_() {
 }
 
 function lerAcesso_() {
-  const aba = abaAcesso_();
-  const valores = aba.getDataRange().getValues();
+  let valores;
+  try {
+    valores = valoresAba_(ABA_ACESSO);
+  } catch (e) {          // primeira vez: a aba ainda não existe
+    abaAcesso_();
+    valores = valoresAba_(ABA_ACESSO);
+  }
   const cab = valores[0].map(String);
   const idx = {};
   COLUNAS_ACESSO.forEach(function (c) {
@@ -500,12 +575,14 @@ function lerAcesso_() {
       usuario: String(v[idx.usuario]).trim().toLowerCase(),
       nome: String(v[idx.nome]).trim(),
       perfil: String(v[idx.perfil]).trim().toLowerCase(),
-      ativo: v[idx.ativo] === true || String(v[idx.ativo]).toUpperCase() === 'TRUE',
+      ativo: ativo_(v[idx.ativo]),
       senha_hash: String(v[idx.senha_hash]),
       sal: String(v[idx.sal]),
     };
   });
-  return { aba: aba, idx: idx, linhas: linhas };
+  const r = { idx: idx, linhas: linhas };
+  Object.defineProperty(r, 'aba', { get: abaAcesso_ });
+  return r;
 }
 
 function buscarUsuario_(login) {
@@ -553,6 +630,7 @@ function menuCadastrarUsuario() {
     COLUNAS_ACESSO.forEach(function (c) {
       dados.aba.getRange(numLinha, dados.idx[c] + 1).setValue(linha[c]);
     });
+    esquecerAba_(ABA_ACESSO);
     ui.alert((existente ? 'Senha trocada' : 'Usuário criado') + ': ' + login + ' (' + perfil + ').' +
       (existente ? ' Os aparelhos com a senha antiga precisam entrar de novo.' : ''));
   } catch (err) {
