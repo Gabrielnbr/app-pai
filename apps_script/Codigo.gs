@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.19.0';
+const VERSAO = '0.19.2';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -898,9 +898,11 @@ function gerarAgenda_(u) {
       });
     });
   }
+  // atendimentos que a regra não cobre mais, de hoje em diante (0.19.2: hoje também — corrigir uma regra errada
+  // tira o atendimento de hoje da Escala; passado não muda)
   esc.linhas.forEach(function (e) {
     const chave = chaveDia_(e.data);
-    if (!e.agenda_id || e.situacao !== 'Prevista' || chave <= hoje || regraValeNoDia_(regrasIdx[e.agenda_id], chave)) return;
+    if (!e.agenda_id || e.situacao !== 'Prevista' || chave < hoje || regraValeNoDia_(regrasIdx[e.agenda_id], chave)) return;
     gravarCampos_(esc, e._linha, {
       situacao: 'Cancelada', motivo: 'Agenda alterada em ' + agoraTxt.slice(0, 10), editado_por: u.usuario,
     });
