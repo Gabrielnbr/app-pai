@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.15.1';
+const VERSAO = '0.16.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -31,7 +31,10 @@ const FUNCOES_FORA_DA_DOSE = ['Médico(a)', 'Terapeuta'];
 // Histórico e correção (P11, telas.md T5)
 const HISTORICO_DIAS = 5;         // padrão do Histórico; com período escolhido, até HISTORICO_MAX_DIAS
 const HISTORICO_MAX_DIAS = 93;
-const CORRIGE_PLANTOES = 3;     // D19: enfermagem corrige até 3 plantões depois do que lançou; admin, sempre; leitura, nunca
+// D19: enfermagem corrige o que aconteceu nos seus 3 plantões mais recentes (o atual conta; dobra = 1), só dos últimos
+// 7 dias; admin, sempre; leitura, nunca
+const CORRIGE_PLANTOES = 3;
+const CORRIGE_DIAS = 7;
 const DESTAQUES_SINAIS = {      // T5: valores que aparecem em destaque no histórico
   pa_sistolica: function (n) { return n >= 130; },
   pa_diastolica: function (n) { return n <= 70; },
@@ -688,20 +691,45 @@ function periodoHistorico_(dados, agora, tz) {
 }
 
 /**
- * Quem pode corrigir a linha l: admin sempre; leitura nunca; enfermagem até CORRIGE_PLANTOES plantões depois do plantão
- * em que lançou e só se foi a responsável ou se a hora do registro cai num plantão em que ela estava na Escala.
- * Devolve o motivo ou ''.
+ * Quem pode corrigir a linha l: admin sempre; leitura nunca; enfermagem só o que aconteceu (data_hora) num dos seus
+ * plantões corrigíveis (plantoesCorrigiveis_). `lancadoEm` vazio = não se corrige por aqui. Devolve o motivo ou ''.
  */
 function motivoNaoCorrige_(u, l, lancadoEm, agora, tz) {
   if (PODE_REGISTRAR.indexOf(u.perfil) < 0) return 'Seu perfil só pode ver.';
   if (u.perfil === 'admin') return '';
-  const quando = lerData_(lancadoEm, tz);
-  if (!quando || turnoDe_(agora, tz).indice - turnoDe_(quando, tz).indice > CORRIGE_PLANTOES) {
-    return 'Lançado há mais de ' + CORRIGE_PLANTOES + ' plantões: só um admin pode corrigir.';
+  const quando = lerData_(l.data_hora || l.data_hora_prevista, tz);
+  const meus = u.equipe_id ? plantoesCorrigiveis_(u.equipe_id, agora, tz) : {};
+  return quando && meus[turnoDe_(quando, tz).indice] ? ''
+    : 'Você corrige só o que aconteceu nos seus ' + CORRIGE_PLANTOES + ' últimos plantões (até ' + CORRIGE_DIAS
+      + ' dias). Fale com o admin.';
+}
+
+/**
+ * Plantões (índices de turnoDe_) em que a pessoa pode corrigir: os seus plantões já começados (Escala, Prevista),
+ * do mais recente para trás, juntando turnos seguidos dela (dobra = 1 plantão); os CORRIGE_PLANTOES primeiros,
+ * e só os turnos que começaram nos últimos CORRIGE_DIAS dias. Devolve { indice: true }.
+ */
+function plantoesCorrigiveis_(equipeId, agora, tz) {
+  const chaveMemo = 'corrige_' + equipeId;
+  if (MEMO_[chaveMemo]) return MEMO_[chaveMemo];
+  const atual = turnoDe_(agora, tz).indice;
+  const indices = tabela_('escala').linhas
+    .filter(function (e) { return e.situacao === 'Prevista' && e.profissional_id === equipeId && (e.turno === 'Diurno' || e.turno === 'Noturno'); })
+    .map(function (e) { return diaNumero_(chaveDia_(e.data)) * 2 + (e.turno === 'Noturno' ? 1 : 0); })
+    .filter(function (i) { return i <= atual; })
+    .sort(function (a, b) { return b - a; });
+  const saida = {};
+  let blocos = 0;
+  let anterior = null;
+  for (const i of indices) {
+    if (i === anterior) continue;                             // linha repetida
+    if (anterior === null || i !== anterior - 1) blocos++;    // turno seguido do anterior = mesma dobra
+    if (blocos > CORRIGE_PLANTOES) break;
+    if (Math.floor(i / 2) >= Math.floor(atual / 2) - CORRIGE_DIAS) saida[i] = true;   // dia do turno: até 7 dias atrás
+    anterior = i;
   }
-  const minha = !!u.equipe_id && (l.responsavel_id === u.equipe_id
-    || estavaDePlantao_(u.equipe_id, lerData_(l.data_hora || l.data_hora_prevista, tz), tz));
-  return minha ? '' : 'Só corrige quem foi o responsável ou estava de plantão na hora. Fale com o admin.';
+  MEMO_[chaveMemo] = saida;
+  return saida;
 }
 
 /**
@@ -714,13 +742,6 @@ function turnoDe_(quando, tz) {
   const inicio = hora < 7 ? new Date(quando.getTime() - 864e5) : quando;
   const chave = Utilities.formatDate(inicio, tz, 'yyyyMMdd');
   return { turno: turno, chave: chave, indice: diaNumero_(chave) * 2 + (turno === 'Noturno' ? 1 : 0) };
-}
-
-/** A pessoa estava na Escala (Prevista) no plantão que contém esse momento? */
-function estavaDePlantao_(equipeId, quando, tz) {
-  if (!quando) return false;
-  const t = turnoDe_(quando, tz);
-  return pessoasDoTurno_(t.chave, t.turno, {}).some(function (p) { return p.id === equipeId; });
 }
 
 /**
@@ -762,6 +783,10 @@ function corrigir_(u, dados) {
   const mesmaHora = !!antes && Utilities.formatDate(antes, tz, "yyyy-MM-dd'T'HH:mm") === String(dados.data_hora).slice(0, 16);
   const comum = validarRegistro_(u, dados, agora, tz, false, mesmaHora, l.responsavel_id || '');
   if (comum.erro) return { ok: false, erro: comum.erro };
+  if (u.perfil !== 'admin' && !mesmaHora
+    && !(u.equipe_id && plantoesCorrigiveis_(u.equipe_id, agora, tz)[turnoDe_(comum.quando, tz).indice])) {
+    return { ok: false, erro: 'A nova hora precisa cair num dos seus plantões. Fale com o admin.' };
+  }
   if (ehDose && (dados.status !== 'Administrado' || !l.horario_id) && !comum.observacao) {
     return { ok: false, erro: 'Escreva o motivo na observação.' };
   }
