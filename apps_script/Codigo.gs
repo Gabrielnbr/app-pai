@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.15.0';
+const VERSAO = '0.15.1';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -1373,8 +1373,10 @@ function prepararAcesso_(u, a, antigo, v) {
     return { acao: '' };
   }
   if (!/^[a-z0-9._-]{2,30}$/.test(login)) return { erro: 'Acesso: usuário inválido (letras minúsculas, números, ponto ou traço; 2 a 30).' };
-  if (vinculado && vinculado.usuario !== login) {
-    return { erro: 'Acesso: o usuário "' + vinculado.usuario + '" não muda (é o login da pessoa).' };
+  // trocar o login (só o admin chega aqui): o novo não pode ser de outra linha; as sessões abertas caem
+  const trocaLogin = !!vinculado && vinculado.usuario !== login;
+  if (trocaLogin && dados.linhas.some(function (x) { return x.usuario === login && x !== vinculado; })) {
+    return { erro: 'Acesso: já existe o usuário "' + login + '".' };
   }
   if (PERFIS.indexOf(perfil) < 0) return { erro: 'Acesso: escolha o perfil.' };
   const nasc = nascBruto ? dataBr_(nascBruto) : '';
@@ -1395,6 +1397,7 @@ function prepararAcesso_(u, a, antigo, v) {
   const mudancas = [];
   if (linha.perfil !== perfil) mudancas.push('Perfil: ' + linha.perfil + ' → ' + perfil);
   if (chaveDia_(linha.data_nascimento) !== chaveDia_(nasc)) mudancas.push('Data de nascimento alterada');
+  if (trocaLogin) mudancas.push('Login: ' + vinculado.usuario + ' → ' + login);
   if (linha.nome !== v.nome) mudancas.push('Nome: ' + linha.nome + ' → ' + v.nome);
   if (linha.email !== email) mudancas.push('E-mail alterado');
   if (senha) mudancas.push('Senha trocada pelo admin');
@@ -1404,7 +1407,8 @@ function prepararAcesso_(u, a, antigo, v) {
   }
   if (!mudancas.length) return { acao: '' };
   return { acao: 'editar', linha: linha, login: login, perfil: perfil, nasc: nasc, senha: senha, mudancas: mudancas,
-    mensagem: 'Acesso alterado.' };
+    mensagem: 'Acesso alterado.' + (trocaLogin ? ' A pessoa entra agora com o login "' + login + '".'
+      + (vinculado.usuario === u.usuario ? ' Saia e entre de novo.' : '') : '') };
 }
 
 /** Grava o plano de prepararAcesso_ na aba acesso (cria as colunas que faltarem). */
