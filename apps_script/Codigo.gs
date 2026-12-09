@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.16.0';
+const VERSAO = '0.17.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -47,7 +47,7 @@ const DESTAQUES_SINAIS = {      // T5: valores que aparecem em destaque no hist�
 // A aba administracao é sempre lida da planilha.
 const ABAS_EM_CACHE = ['acesso', 'paciente', 'equipe', 'medicamento', 'prescricao', 'prescricao_horario', 'escala',
   'especialidade', 'agenda_recorrente', 'unidade_concentracao', 'unidade_apresentacao', 'forma_farmaceutica',
-  'via_administracao', 'tipo_hidrico'];
+  'via_administracao', 'tipo_hidrico', 'local_evacuacao', 'cor_fezes'];
 const CACHE_MIN = 30;
 let MEMO_ = {};       // tabelas já lidas nesta execução
 let PLANILHA_ = null;
@@ -292,6 +292,8 @@ function montarHoje_(u) {
     esporadicas: esporadicas,
     tipos_hidrico: tabela_('tipo_hidrico').linhas.filter(function (t) { return ativo_(t.ativo); })
       .map(function (t) { return { sentido: t.sentido, nome: t.nome }; }),
+    locais_evacuacao: nomesAtivos_('local_evacuacao'),
+    cores_fezes: nomesAtivos_('cor_fezes'),
   };
 }
 
@@ -424,7 +426,7 @@ const FAIXAS_SINAIS = {
 };
 const LISTAS_REGISTRO = {
   sentido: ['Entrada', 'Saída'],
-  cor: ['Marrom', 'Amarelada', 'Esverdeada', 'Escura/Preta', 'Clara/Esbranquiçada', 'Com sangue'],
+  gases: ['Pouco', 'Médio', 'Muito'],   // escala fixa: mudar quebraria a comparação entre dias
 };
 
 function numero_(v) {
@@ -473,7 +475,23 @@ const CONFERIR_VALORES_ = {
     if (volume === null || isNaN(volume) || volume <= 0 || volume > 5000) return { erro: 'Volume: informe em ml (1 a 5000).' };
     return { valores: { sentido: dados.sentido, tipo: tipo, volume_ml: Math.round(volume) } };
   },
-  evacuacao: function (dados) {
+  // Episódio intestinal (0.17.0): onde + o que houve (massagem, gases, fezes), em qualquer combinação; uma linha só.
+  // Pedido sem "fezes" é do app antigo (só fezes, sem local): continua valendo.
+  evacuacao: function (dados, antigo) {
+    garantirListas_();
+    const ant = antigo || {};
+    const antigoApp = dados.fezes === undefined;
+    const local = String(dados.local || '').trim();
+    if (!(antigoApp && !local) && !(local && (naLista_('local_evacuacao', local) || local === ant.local))) {
+      return { erro: 'Marque onde foi (ex.: aparelho sanitário ou cama).' };
+    }
+    const massagem = dados.massagem === 'Sim' ? 'Sim' : 'Não';
+    const temGases = dados.tem_gases === 'Sim';
+    const temFezes = antigoApp || dados.fezes === 'Sim';
+    if (massagem === 'Não' && !temGases && !temFezes) return { erro: 'Marque o que houve: massagem, gases ou fezes.' };
+    if (temGases && LISTAS_REGISTRO.gases.indexOf(dados.gases) < 0) return { erro: 'Gases: marque pouco, médio ou muito.' };
+    const valores = { local: local, massagem: massagem, gases: temGases ? dados.gases : '', bristol: '', quantidade: '', cor: '' };
+    if (!temFezes) return { valores: valores };
     const bristol = numero_(dados.bristol);
     if (bristol === null || isNaN(bristol) || bristol < 1 || bristol > 7 || bristol % 1) {
       return { erro: 'Marque a escala de Bristol (1 a 7).' };
@@ -482,10 +500,20 @@ const CONFERIR_VALORES_ = {
     if (gramas === null || isNaN(gramas) || gramas <= 0 || gramas > 2000) {
       return { erro: 'Quantidade: informe em gramas (1 a 2000).' };
     }
-    if (dados.cor && LISTAS_REGISTRO.cor.indexOf(dados.cor) < 0) return { erro: 'Cor inválida.' };
-    return { valores: { bristol: bristol, quantidade: Math.round(gramas), cor: dados.cor || '' } };
+    const cor = String(dados.cor || '').trim();
+    if (cor && !naLista_('cor_fezes', cor) && cor !== ant.cor) return { erro: 'Cor inválida.' };
+    valores.bristol = bristol; valores.quantidade = Math.round(gramas); valores.cor = cor;
+    return { valores: valores };
   },
 };
+
+/** Está ativo na lista auxiliar (pelo nome)? */
+function naLista_(aba, nome) {
+  return tabela_(aba).linhas.some(function (t) { return ativo_(t.ativo) && t.nome === nome; });
+}
+function nomesAtivos_(aba) {
+  return tabela_(aba).linhas.filter(function (t) { return ativo_(t.ativo); }).map(function (t) { return t.nome; });
+}
 
 function registrarSinais_(u, dados) { return registrarTipo_(u, dados, 'sinais'); }
 function registrarHidrico_(u, dados) { return registrarTipo_(u, dados, 'hidrico'); }
@@ -661,7 +689,9 @@ function historico_(u, dados) {
     const dia = quando && noDia(quando);
     if (!dia) return;
     const x = item(e, quando, 'evacuacao', e.registrado_em);
-    x.valores = { bristol: e.bristol, quantidade: e.quantidade, cor: e.cor || '' };
+    x.valores = { local: e.local || '', massagem: e.massagem === 'Sim' ? 'Sim' : 'Não', tem_gases: e.gases ? 'Sim' : 'Não',
+      gases: e.gases || '', fezes: e.bristol !== '' && e.bristol != null ? 'Sim' : 'Não',
+      bristol: e.bristol, quantidade: e.quantidade, cor: e.cor || '' };
     dia.evacuacao.push(x);
   });
 
@@ -756,6 +786,7 @@ function corrigir_(u, dados) {
   if (!dados.data_hora) return { ok: false, erro: 'Informe a hora.' };
   const tz = fuso_();
   const agora = new Date();
+  garantirListas_();   // colunas novas antes de ler a aba (senão a correção não as grava)
   const t = tabela_(aba);
   const l = t.linhas.filter(function (x) { return x.id === dados.id; })[0];
   if (!l) return { ok: false, erro: 'Registro não encontrado.' };
@@ -1044,6 +1075,9 @@ const CADASTROS_ = {
   // tipo do balanço hídrico: o registro guarda sentido + nome; o mesmo nome pode existir na entrada e na saída
   tipo_hidrico: { prefixo: 'THI', unico: 'nome', unicoCom: 'sentido', porNome: true,
     campos: { sentido: 'lista:sentido_hidrico!', nome: 'texto!' } },
+  // evacuação (0.17.0): onde foi o episódio e a cor das fezes; o registro guarda o nome
+  local_evacuacao: { prefixo: 'LEV', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
+  cor_fezes: { prefixo: 'COR', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
   equipe: { prefixo: 'EQP', unico: 'nome',
     campos: { nome: 'texto!', funcao: 'lista:funcao!', especialidade_id: 'id:especialidade', email: 'email' } },
   medicamento: { prefixo: 'MED', campos: { nome: 'texto!', principio_ativo: 'texto', concentracao_valor: 'numero',
@@ -1482,6 +1516,8 @@ const ABAS_AUTOMATICAS_ = {
   forma_farmaceutica: ['id', 'nome', 'ativo'],
   via_administracao: ['id', 'nome', 'ativo'],
   tipo_hidrico: ['id', 'sentido', 'nome', 'ativo'],
+  local_evacuacao: ['id', 'nome', 'ativo'],
+  cor_fezes: ['id', 'nome', 'ativo'],
 };
 
 /** Valores com que a aba nasce (os que eram fixos no app até a 0.7). Depois, o admin acrescenta pela tela Cadastros. */
@@ -1496,19 +1532,22 @@ const SEMENTES_ = {
   tipo_hidrico: ['Água', 'Suco', 'Leite', 'Sopa/Alimento líquido', 'Soro/Hidratação EV', 'Dieta enteral', 'Outro']
     .map(function (n) { return { sentido: 'Entrada', nome: n }; })
     .concat(['Urina', 'Vômito', 'Drenagem', 'Outro'].map(function (n) { return { sentido: 'Saída', nome: n }; })),
+  local_evacuacao: ['Aparelho sanitário', 'Cama'],
+  cor_fezes: ['Marrom', 'Amarelada', 'Esverdeada', 'Escura/Preta', 'Clara/Esbranquiçada', 'Com sangue'],   // fixas até a 0.16
 };
 
 /** Cria as abas de listas que faltarem (confere a cada 6 h; a marca fica no cache). */
 function garantirListas_() {
   const cache = CacheService.getScriptCache();
-  if (cache.get('estrutura_0.13')) return;
+  if (cache.get('estrutura_0.17')) return;
   Object.keys(SEMENTES_).forEach(function (nome) { abaAutomatica_(nome); });
   COLUNAS_NOVAS_.forEach(function (c) { garantirColuna_(c[0], c[1], c[2]); });
-  cache.put('estrutura_0.13', '1', 6 * 3600);
+  cache.put('estrutura_0.17', '1', 6 * 3600);
 }
 
-/** Colunas que entraram depois em abas que já existiam: [aba, coluna nova, coluna de onde vem o valor inicial]. */
-const COLUNAS_NOVAS_ = [['medicamento', 'principio_ativo', 'nome']];
+/** Colunas que entraram depois em abas que já existiam: [aba, coluna nova, coluna de onde vem o valor inicial (ou nada)]. */
+const COLUNAS_NOVAS_ = [['medicamento', 'principio_ativo', 'nome'],
+  ['evacuacao', 'local'], ['evacuacao', 'massagem'], ['evacuacao', 'gases']];   // 0.17.0: linhas antigas ficam vazias
 
 /** Acrescenta a coluna no fim do cabeçalho, se faltar, e preenche as linhas que já existem com o valor da outra coluna. */
 function garantirColuna_(nome, coluna, copiarDe) {
@@ -1520,7 +1559,7 @@ function garantirColuna_(nome, coluna, copiarDe) {
   const aba = t.aba;
   aba.getRange(1, j).setValue(coluna);
   const ultima = t.linhas.reduce(function (m, l) { return Math.max(m, l._linha); }, 1);
-  if (ultima > 1) {
+  if (ultima > 1 && copiarDe) {
     const porLinha = {};
     t.linhas.forEach(function (l) { porLinha[l._linha] = l[copiarDe] || ''; });
     const col = [];
@@ -1529,7 +1568,8 @@ function garantirColuna_(nome, coluna, copiarDe) {
   }
   delete MEMO_[nome];
   if (ABAS_EM_CACHE.indexOf(nome) >= 0) esquecerAba_(nome);
-  logCadastro_('sistema', nome, coluna, 'Coluna nova', 'Preenchida com ' + copiarDe + ' nas ' + t.linhas.length + ' linhas');
+  logCadastro_('sistema', nome, coluna, 'Coluna nova',
+    copiarDe ? 'Preenchida com ' + copiarDe + ' nas ' + t.linhas.length + ' linhas' : 'Linhas antigas ficam vazias');
 }
 
 /** { aba, cab } da aba automática, criando o que faltar. */
