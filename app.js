@@ -549,6 +549,7 @@ $('btn-esporadica').addEventListener('click', () => abrirDose('esporadica'));
 let modoDose = null; // { tipo: 'dei' | 'naodei' | 'esporadica', dose? }
 
 function sugerirResponsavel() {
+  if (!ehAdmin()) return estado.usuario.equipe_id || '';   // enfermagem registra só em seu nome
   const ultimo = lerTexto(CH_RESPONSAVEL);
   const noPlantao = estado.plantao.pessoas.map((p) => p.id);
   const naEquipe = (id) => estado.equipe.some((e) => e.id === id);
@@ -558,7 +559,13 @@ function sugerirResponsavel() {
   return '';
 }
 
+/** Admin escolhe qualquer pessoa; enfermagem só aparece ela mesma (o servidor confere de novo). */
 function opcoesEquipe() {
+  if (!ehAdmin()) {
+    const eu = estado.equipe.find((e) => e.id === estado.usuario.equipe_id);
+    return [eu ? el('option', { value: eu.id }, eu.nome)
+      : el('option', { value: '' }, 'Seu usuário não está ligado à equipe: fale com o admin')];
+  }
   return [el('option', { value: '' }, 'Escolha…'), ...estado.equipe.map((e) => el('option', { value: e.id }, e.nome))];
 }
 
@@ -711,7 +718,7 @@ function campo(c) {
       entrada = el('input', { id, name: c.nome, type: 'number', inputmode: 'decimal', step: c.passo || 'any', min: c.min, max: c.max, value: c.valor });
       break;
     case 'lista':
-      entrada = el('select', { id, name: c.nome }, el('option', { value: '' }, 'Escolha…'),
+      entrada = el('select', { id, name: c.nome }, c.semEscolha ? null : el('option', { value: '' }, 'Escolha…'),
         (typeof c.opcoes === 'function' ? c.opcoes() : c.opcoes).map((o) => (typeof o === 'string' ? el('option', { value: o }, o) : el('option', { value: o.valor }, o.texto))));
       break;
     case 'botoes':
@@ -1493,7 +1500,12 @@ function abrirCorrecao(i) {
       + (i.editado_por && i.editado_por !== i.registrado_por ? ` · última edição: ${i.editado_por}` : '')
       + '. Nada é apagado: a linha é corrigida e fica guardado quem corrigiu.',
     campos: base.campos.filter((c) => c.tipo !== 'paciente')
-      .map((c) => (typeof c.opcoes === 'function' ? { ...c, opcoes: c.opcoes(original[c.nome]) } : c)),
+      .map((c) => (typeof c.opcoes === 'function' ? { ...c, opcoes: c.opcoes(original[c.nome]) } : c))
+      // fora o admin, o responsável de um registro não muda na correção
+      .map((c) => (c.tipo === 'responsavel' && !ehAdmin()
+        ? { ...c, tipo: 'lista', semEscolha: true, opcoes: [{ valor: original.responsavel_id, texto: i.responsavel || original.responsavel_id }],
+          ajuda: 'Só o admin troca o responsável.' }
+        : c)),
     salvar: (form, erro, voltar) => {
       const d = dadosDoForm(form);
       const mesmaHora = d.data_hora === i.data_hora;

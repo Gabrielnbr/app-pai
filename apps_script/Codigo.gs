@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.13.0';
+const VERSAO = '0.14.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -376,9 +376,11 @@ function doseEsporadica_(u, dados) {
 }
 
 /** Regras comuns a todo registro de dose: responsável válido, hora não futura, limite retroativo, atraso com motivo. */
-function validarRegistro_(u, dados, agora, tz, exigirMotivoAtraso, semLimiteRetroativo) {
+function validarRegistro_(u, dados, agora, tz, exigirMotivoAtraso, semLimiteRetroativo, responsavelOriginal) {
   const responsavel = indexar_(tabela_('equipe').linhas)[dados.responsavel_id];
   if (!responsavel || !ativo_(responsavel.ativo)) return { erro: 'Escolha quem foi o responsável.' };
+  const proprio = responsavelPermitido_(u, dados.responsavel_id, responsavelOriginal);
+  if (proprio) return { erro: proprio };
 
   let quando = agora;
   if (dados.data_hora) {
@@ -395,6 +397,17 @@ function validarRegistro_(u, dados, agora, tz, exigirMotivoAtraso, semLimiteRetr
     return { erro: 'Lançado mais de 1 h depois: escreva o motivo do atraso na observação.' };
   }
   return { responsavel: responsavel, quando: quando, observacao: observacao };
+}
+
+/**
+ * Quem pode ser o responsável. Admin: qualquer pessoa. Enfermagem: no registro novo, só ela mesma (a pessoa da equipe
+ * ligada ao usuário); na correção (original definido), o responsável não muda. Devolve a mensagem de erro ou ''.
+ */
+function responsavelPermitido_(u, id, original) {
+  if (u.perfil === 'admin') return '';
+  if (original !== undefined) return id === original ? '' : 'Só o admin troca o responsável de um registro.';
+  if (!u.equipe_id) return 'Seu usuário não está ligado a uma pessoa da equipe. Fale com o admin.';
+  return id === u.equipe_id ? '' : 'Você só registra em seu nome. Se foi outra pessoa, fale com o admin.';
 }
 
 // ---------------------------------------------------------------- Registrar: sinais vitais, hídrico, evacuação
@@ -581,7 +594,7 @@ function historico_(u, dados) {
       responsavel: (equipe[l.responsavel_id] || {}).nome || '',
       observacao: l.observacao || '',
       registrado_por: l.registrado_por || '', registrado_em: l.registrado_em || '', editado_por: l.editado_por || '',
-      pode_corrigir: lancadoEm !== null && podeCorrigir_(u, lancadoEm, agora, tz),
+      pode_corrigir: lancadoEm !== null && !motivoNaoCorrige_(u, l, lancadoEm, agora, tz),
     };
   };
   const ponto = function (v) { return String(v || '').replace(',', '.'); };   // "36,5" → "36.5" (campo numérico)
@@ -652,12 +665,28 @@ function historico_(u, dados) {
   return resposta;
 }
 
-/** Quem pode corrigir: admin sempre; enfermagem até CORRIGE_HORAS depois de lançar; leitura nunca. */
-function podeCorrigir_(u, lancadoEm, agora, tz) {
-  if (PODE_REGISTRAR.indexOf(u.perfil) < 0) return false;
-  if (u.perfil === 'admin') return true;
+/**
+ * Quem pode corrigir a linha l: admin sempre; leitura nunca; enfermagem até CORRIGE_HORAS depois de lançar e só se
+ * foi a responsável ou se a hora do registro cai num plantão em que ela estava na Escala. Devolve o motivo ou ''.
+ */
+function motivoNaoCorrige_(u, l, lancadoEm, agora, tz) {
+  if (PODE_REGISTRAR.indexOf(u.perfil) < 0) return 'Seu perfil só pode ver.';
+  if (u.perfil === 'admin') return '';
   const quando = lerData_(lancadoEm, tz);
-  return !!quando && agora - quando <= CORRIGE_HORAS * 3600000;
+  if (!quando || agora - quando > CORRIGE_HORAS * 3600000) return 'Lançado há mais de ' + CORRIGE_HORAS + ' h: só um admin pode corrigir.';
+  const minha = !!u.equipe_id && (l.responsavel_id === u.equipe_id
+    || estavaDePlantao_(u.equipe_id, lerData_(l.data_hora || l.data_hora_prevista, tz), tz));
+  return minha ? '' : 'Só corrige quem foi o responsável ou estava de plantão na hora. Fale com o admin.';
+}
+
+/** A pessoa estava na Escala (Prevista) no plantão que contém esse momento? Noturno pertence ao dia em que começou. */
+function estavaDePlantao_(equipeId, quando, tz) {
+  if (!quando) return false;
+  const hora = Number(Utilities.formatDate(quando, tz, 'H'));
+  const turno = hora >= 7 && hora < 19 ? 'Diurno' : 'Noturno';
+  const inicio = hora < 7 ? new Date(quando.getTime() - 864e5) : quando;
+  return pessoasDoTurno_(Utilities.formatDate(inicio, tz, 'yyyyMMdd'), turno, {})
+    .some(function (p) { return p.id === equipeId; });
 }
 
 /**
@@ -681,9 +710,8 @@ function corrigir_(u, dados) {
   if (ehDose && situacoes.indexOf(l.status) < 0) {
     return { ok: false, erro: 'Esta dose não se corrige por aqui (' + l.status + ').' };
   }
-  if (!podeCorrigir_(u, ehDose ? l.editado_em || l.registrado_em : l.registrado_em, agora, tz)) {
-    return { ok: false, erro: 'Lançado há mais de ' + CORRIGE_HORAS + ' h: só um admin pode corrigir.' };
-  }
+  const naoCorrige = motivoNaoCorrige_(u, l, ehDose ? l.editado_em || l.registrado_em : l.registrado_em, agora, tz);
+  if (naoCorrige) return { ok: false, erro: naoCorrige };
 
   let valores;
   if (ehDose) {
@@ -698,7 +726,7 @@ function corrigir_(u, dados) {
   // Manter a hora que já estava não esbarra no limite de 48 h (só mudar para uma hora antiga esbarra).
   const antes = lerData_(l.data_hora, tz);
   const mesmaHora = !!antes && Utilities.formatDate(antes, tz, "yyyy-MM-dd'T'HH:mm") === String(dados.data_hora).slice(0, 16);
-  const comum = validarRegistro_(u, dados, agora, tz, false, mesmaHora);
+  const comum = validarRegistro_(u, dados, agora, tz, false, mesmaHora, l.responsavel_id || '');
   if (comum.erro) return { ok: false, erro: comum.erro };
   if (ehDose && (dados.status !== 'Administrado' || !l.horario_id) && !comum.observacao) {
     return { ok: false, erro: 'Escreva o motivo na observação.' };
@@ -1704,7 +1732,7 @@ function hash_(sal, senha) {
 }
 
 function publico_(u) {
-  return { usuario: u.usuario, nome: u.nome, perfil: u.perfil };
+  return { usuario: u.usuario, nome: u.nome, perfil: u.perfil, equipe_id: u.equipe_id || '' };
 }
 
 /**
