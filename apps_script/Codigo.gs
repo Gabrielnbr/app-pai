@@ -9,10 +9,11 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.10.0';
+const VERSAO = '0.11.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
-const COLUNAS_ACESSO_EXTRAS = ['email', 'data_nascimento'];   // para refazer a senha sozinho; criadas pelo menu se faltarem
+// email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
+const COLUNAS_ACESSO_EXTRAS = ['email', 'data_nascimento', 'equipe_id'];
 const SENHA_MIN = 6;
 const PERFIS = ['admin', 'enfermagem', 'leitura'];
 const PODE_REGISTRAR = ['admin', 'enfermagem'];
@@ -994,6 +995,8 @@ function cadastros_(u) {
     const hm = lerHorario_(h.horario);
     if (ativo_(h.ativo) && hm) (horarios[h.prescricao_id] = horarios[h.prescricao_id] || []).push(hm);
   });
+  const acessoPorEquipe = {};
+  lerAcesso_().linhas.forEach(function (a) { if (a.equipe_id) acessoPorEquipe[a.equipe_id] = a; });
   const tabelas = {};
   Object.keys(CADASTROS_).forEach(function (nome) {
     tabelas[nome] = tabela_(nome).linhas.map(function (l) {
@@ -1001,6 +1004,8 @@ function cadastros_(u) {
       Object.keys(l).forEach(function (k) { if (k !== '_linha') o[k] = l[k]; });
       o.ativo = ativo_(l.ativo);
       if (nome === 'prescricao') o.horarios = (horarios[l.id] || []).sort().join(', ');
+      const a = nome === 'equipe' && acessoPorEquipe[l.id];
+      if (a) { o.usuario = a.usuario; o.perfil = a.perfil; o.data_nascimento = a.data_nascimento; o.acesso_ativo = a.ativo; }
       return o;
     });
   });
@@ -1149,6 +1154,8 @@ function cadastroSalvar_(u, dados) {
   const c = conferirCadastro_(nome, dados.campos || {}, antigo);
   if (c.erro) return { ok: false, erro: c.erro };
   const v = c.valores;
+  const pa = nome === 'equipe' ? prepararAcesso_(u, dados.acesso || {}, antigo, v) : null;   // confere antes de gravar
+  if (pa && pa.erro) return { ok: false, erro: pa.erro };
   if (def.unico) {
     const igual = function (a) { return String(a || '').trim().toLowerCase(); };
     const repetido = t.linhas.some(function (l) {
@@ -1160,7 +1167,8 @@ function cadastroSalvar_(u, dados) {
   if (!antigo) {
     const id = inserirCadastro_(nome, v);
     logCadastro_(u.usuario, nome, id, 'Novo', resumoCad_(nome, v));
-    return Object.assign(cadastros_(u), { id: id, mensagem: 'Cadastrado: ' + id + '.' });
+    if (pa) aplicarAcesso_(u, pa, id, v);
+    return Object.assign(cadastros_(u), { id: id, mensagem: 'Cadastrado: ' + id + '.' + (pa && pa.acao ? ' ' + pa.mensagem : '') });
   }
 
   // o que mudou (comparando já no mesmo formato)
@@ -1171,6 +1179,10 @@ function cadastroSalvar_(u, dados) {
     return r.erro ? antigo[k] : r.valor;
   };
   const mudou = Object.keys(def.campos).filter(function (k) { return String(comoAntes(k)) !== String(v[k]); });
+  if (!mudou.length && pa && pa.acao) {               // só o acesso mudou
+    aplicarAcesso_(u, pa, antigo.id, v);
+    return Object.assign(cadastros_(u), { id: antigo.id, mensagem: pa.mensagem });
+  }
   if (!mudou.length) return { ok: false, erro: 'Nada foi alterado.' };
   if (def.porNome && mudou.indexOf('nome') >= 0 && emUso_(nome, antigo)) {
     return { ok: false, erro: emUso_(nome, antigo) + ' Para trocar o nome, cadastre o novo e desative este depois.' };
@@ -1198,7 +1210,8 @@ function cadastroSalvar_(u, dados) {
   mudou.forEach(function (k) { campos[k] = paraPlanilha_(def.campos[k], v[k]); });
   gravarCampos_(t, antigo._linha, campos);
   logCadastro_(u.usuario, nome, antigo.id, 'Editado', mudancas);
-  return Object.assign(cadastros_(u), { id: antigo.id, mensagem: 'Alterado.' });
+  if (pa) aplicarAcesso_(u, pa, antigo.id, v);
+  return Object.assign(cadastros_(u), { id: antigo.id, mensagem: 'Alterado.' + (pa && pa.acao ? ' ' + pa.mensagem : '') });
 }
 
 /** Desativar ("remover") ou reativar. dados: { tabela, id, ativo: true|false } */
@@ -1228,9 +1241,107 @@ function cadastroAtivo_(u, dados) {
       return ativo_(x.ativo) && x.id !== l.id && String(x[def.unico]).trim().toLowerCase() === String(l[def.unico]).trim().toLowerCase();
     })) return { ok: false, erro: 'Já existe um cadastro ativo com esse nome.' };
   }
+  const acessoDela = nome === 'equipe' ? lerAcesso_().linhas.filter(function (a) { return a.equipe_id === l.id; })[0] : null;
+  if (acessoDela && !ativar && acessoDela.usuario === u.usuario) return { ok: false, erro: 'Você não pode desativar o seu próprio acesso.' };
   gravarCampos_(t, l._linha, { ativo: ativar });
   logCadastro_(u.usuario, nome, l.id, ativar ? 'Reativado' : 'Desativado', '');
+  if (acessoDela && acessoDela.ativo !== ativar) {
+    const da = lerAcesso_();
+    da.aba.getRange(acessoDela.linha, da.idx.ativo + 1).setValue(ativar);
+    esquecerAba_(ABA_ACESSO);
+    logCadastro_(u.usuario, ABA_ACESSO, acessoDela.usuario, ativar ? 'Reativado' : 'Desativado', 'Junto com ' + l.id);
+  }
   return Object.assign(cadastros_(u), { id: l.id, mensagem: ativar ? 'Reativado.' : 'Desativado (fica no histórico).' });
+}
+
+// ---------------------------------------------------------------- acesso ao app junto com a equipe (1:1)
+//
+// O formulário da Equipe tem a seção "Acesso ao app": usuário (login), perfil, data de nascimento e senha.
+// Na planilha os dados se repartem: equipe (nome, função, e-mail) e acesso (login, perfil, senha, e-mail e nascimento
+// copiados, equipe_id). Quem não entra no app (ex.: médico) fica sem usuário. O login compartilhado do tablet
+// não é uma pessoa: continua pelo menu da planilha. A senha nunca vai para o log nem volta para a tela.
+
+/** Confere o acesso digitado. Devolve { erro } ou o plano { acao: ''|'novo'|'vincular'|'editar', ... }. */
+function prepararAcesso_(u, a, antigo, v) {
+  const login = String(a.usuario || '').trim().toLowerCase();
+  const perfil = String(a.perfil || '').trim().toLowerCase();
+  const senha = String(a.senha || '');
+  const nascBruto = String(a.data_nascimento || '').trim();
+  const dados = lerAcesso_();
+  const vinculado = antigo ? dados.linhas.filter(function (x) { return x.equipe_id === antigo.id; })[0] : null;
+
+  if (!login) {
+    if (vinculado) return { erro: 'Acesso: o usuário não pode ficar vazio. Para tirar o acesso, desative a pessoa.' };
+    if (perfil || senha || nascBruto) return { erro: 'Acesso: preencha o usuário (ou deixe a seção toda vazia).' };
+    return { acao: '' };
+  }
+  if (!/^[a-z0-9._-]{2,30}$/.test(login)) return { erro: 'Acesso: usuário inválido (letras minúsculas, números, ponto ou traço; 2 a 30).' };
+  if (vinculado && vinculado.usuario !== login) {
+    return { erro: 'Acesso: o usuário "' + vinculado.usuario + '" não muda (é o login da pessoa).' };
+  }
+  if (PERFIS.indexOf(perfil) < 0) return { erro: 'Acesso: escolha o perfil.' };
+  const nasc = nascBruto ? dataBr_(nascBruto) : '';
+  if (nasc === null) return { erro: 'Acesso: data de nascimento inválida.' };
+  if (senha && senha.length < SENHA_MIN) return { erro: 'Acesso: a senha precisa ter pelo menos ' + SENHA_MIN + ' caracteres.' };
+
+  const linha = vinculado || dados.linhas.filter(function (x) { return x.usuario === login; })[0] || null;
+  if (linha && linha.equipe_id && (!antigo || linha.equipe_id !== antigo.id)) {
+    return { erro: 'Acesso: o usuário "' + login + '" já é de outra pessoa (' + linha.equipe_id + ').' };
+  }
+  if (!linha && !senha) return { erro: 'Acesso: defina uma senha para o usuário novo.' };
+  if (linha && linha.usuario === u.usuario && perfil !== 'admin') return { erro: 'Acesso: você não pode tirar o seu próprio perfil de admin.' };
+
+  const email = String(v.email || '').toLowerCase();
+  if (!linha) {
+    return { acao: 'novo', login: login, perfil: perfil, nasc: nasc, senha: senha, mensagem: 'Acesso criado: ' + login + '.' };
+  }
+  const mudancas = [];
+  if (linha.perfil !== perfil) mudancas.push('Perfil: ' + linha.perfil + ' → ' + perfil);
+  if (chaveDia_(linha.data_nascimento) !== chaveDia_(nasc)) mudancas.push('Data de nascimento alterada');
+  if (linha.nome !== v.nome) mudancas.push('Nome: ' + linha.nome + ' → ' + v.nome);
+  if (linha.email !== email) mudancas.push('E-mail alterado');
+  if (senha) mudancas.push('Senha trocada pelo admin');
+  if (!vinculado) {
+    return { acao: 'vincular', linha: linha, login: login, perfil: perfil, nasc: nasc, senha: senha, mudancas: mudancas,
+      mensagem: 'Usuário ' + login + ' vinculado a esta pessoa.' };
+  }
+  if (!mudancas.length) return { acao: '' };
+  return { acao: 'editar', linha: linha, login: login, perfil: perfil, nasc: nasc, senha: senha, mudancas: mudancas,
+    mensagem: 'Acesso alterado.' };
+}
+
+/** Grava o plano de prepararAcesso_ na aba acesso (cria as colunas que faltarem). */
+function aplicarAcesso_(u, pa, equipeId, v) {
+  if (!pa || !pa.acao) return;
+  let dados = lerAcesso_();
+  COLUNAS_ACESSO_EXTRAS.forEach(function (c) {
+    if (dados.idx[c] >= 0) return;
+    const col = dados.aba.getLastColumn() + 1;
+    dados.aba.getRange(1, col).setValue(c);
+    dados.idx[c] = col - 1;
+  });
+  const valores = {
+    usuario: pa.login, nome: textoLivre_(v.nome), perfil: pa.perfil, email: String(v.email || '').toLowerCase(),
+    data_nascimento: pa.nasc ? "'" + pa.nasc : '', equipe_id: equipeId,
+  };
+  if (pa.senha) {
+    valores.sal = Utilities.getUuid();
+    valores.senha_hash = hash_(valores.sal, pa.senha);
+  }
+  let numLinha;
+  if (pa.acao === 'novo') {
+    numLinha = dados.aba.getLastRow() + 1;
+    valores.ativo = true;
+  } else {
+    numLinha = pa.linha.linha;
+  }
+  Object.keys(valores).forEach(function (c) { dados.aba.getRange(numLinha, dados.idx[c] + 1).setValue(valores[c]); });
+  esquecerAba_(ABA_ACESSO);
+  const acao = { novo: 'Novo', vincular: 'Vinculado', editar: 'Editado' }[pa.acao];
+  const detalhe = pa.acao === 'novo'
+    ? 'Pessoa ' + equipeId + '; perfil: ' + pa.perfil + (valores.email ? '; com e-mail' : '') + (pa.nasc ? '; com data de nascimento' : '')
+    : (pa.acao === 'vincular' ? 'Pessoa ' + equipeId + (pa.mudancas.length ? ' · ' : '') : '') + pa.mudancas.join('; ');
+  logCadastro_(u.usuario, ABA_ACESSO, pa.login, acao, detalhe);
 }
 
 // ---------------------------------------------------------------- abas criadas pelo servidor (D18)
@@ -1634,6 +1745,7 @@ function lerAcesso_() {
       linha: i + 2,
       email: extra(v, 'email').toLowerCase(),
       data_nascimento: extra(v, 'data_nascimento'),
+      equipe_id: extra(v, 'equipe_id'),
       usuario: String(v[idx.usuario]).trim().toLowerCase(),
       nome: String(v[idx.nome]).trim(),
       perfil: String(v[idx.perfil]).trim().toLowerCase(),
@@ -1702,6 +1814,7 @@ function menuCadastrarUsuario() {
     const linha = {
       usuario: login, nome: nome, perfil: perfil, ativo: true, senha_hash: hash_(sal, senha), sal: sal,
       email: email, data_nascimento: nascimento ? "'" + nascimento : '',   // ' = texto, sem virar data
+      equipe_id: existente ? existente.equipe_id : '',
     };
     const numLinha = existente ? existente.linha : dados.aba.getLastRow() + 1;
     COLUNAS_ACESSO.concat(COLUNAS_ACESSO_EXTRAS).forEach(function (c) {

@@ -683,8 +683,10 @@ function campo(c) {
     case 'datahora':
       entrada = el('input', { id, name: c.nome, type: 'datetime-local', value: agoraLocal(), max: agoraLocal() });
       break;
+    case 'secao':
+      return el('div', { class: 'secao-form' }, el('h3', {}, c.rotulo), c.ajuda ? el('span', { class: 'ajuda' }, c.ajuda) : null);
     default:
-      entrada = el('input', { id, name: c.nome, type: c.tipo || 'text', value: c.valor, placeholder: c.exemplo });
+      entrada = el('input', { id, name: c.nome, type: c.tipo || 'text', value: c.valor, placeholder: c.exemplo, autocomplete: c.autocomplete });
   }
   const rotulo = c.rotulo + (c.unidade ? ` (${c.unidade})` : '');
   const cx = el(c.tipo === 'botoes' ? 'fieldset' : 'label', { class: 'campo' + (c.meia ? ' meia' : '') },
@@ -962,7 +964,18 @@ const CAD_UI = {
       { nome: 'funcao', rotulo: 'Função', tipo: 'lista', opcoes: LISTAS.funcao, filtro: true, ordenar: true },
       { nome: 'especialidade_id', rotulo: 'Especialidade', tipo: 'lista', ref: 'especialidade', opcoes: (l) => opcoesCad('especialidade', l.especialidade_id),
         ajuda: 'Só para Médico(a) e Terapeuta', filtro: true },
-      { nome: 'email', rotulo: 'E-mail', tipo: 'email' },
+      { nome: 'email', rotulo: 'E-mail', tipo: 'email', ajuda: 'Com a data de nascimento, deixa a pessoa refazer a senha sozinha.' },
+      { nome: '_secao_acesso', tipo: 'secao', rotulo: 'Acesso ao app',
+        ajuda: 'Deixe o usuário vazio para quem não entra no app (ex.: médico). O login compartilhado do tablet continua pelo menu da planilha.' },
+      { nome: 'usuario', rotulo: 'Usuário (login)', acesso: true, meia: true, exemplo: 'Ex.: ana.silva', autocomplete: 'off',
+        mostrar: (l) => (l.usuario ? `${l.usuario} · ${l.perfil}${l.acesso_ativo === false ? ' (sem acesso)' : ''}` : '') },
+      { nome: 'perfil', rotulo: 'Perfil', tipo: 'lista', acesso: true, meia: true, filtro: true, noCartao: true, opcoes: [
+        { valor: 'enfermagem', texto: 'Enfermagem — registra' },
+        { valor: 'leitura', texto: 'Leitura — só vê' },
+        { valor: 'admin', texto: 'Admin — tudo, até cadastros' }] },
+      { nome: 'data_nascimento', rotulo: 'Data de nascimento', tipo: 'date', acesso: true, meia: true, noCartao: true },
+      { nome: 'senha', rotulo: 'Senha', tipo: 'password', acesso: true, meia: true, noCartao: true, autocomplete: 'new-password',
+        ajuda: 'Pessoa nova: obrigatória (mín. 6). Editando: vazio = mantém a atual.' },
     ],
   },
   paciente: {
@@ -1186,7 +1199,11 @@ function abrirCadastro(l) {
       botao.disabled = true;
       botao.textContent = 'Salvando…';
       try {
-        const r = await chamar('cadastro_salvar', { tabela, id: l ? l.id : '', campos: dadosDoForm(form), uid: novoUid() });
+        const d = dadosDoForm(form);
+        const campos = {};
+        const acesso = {};
+        for (const c of ui.campos) if (c.tipo !== 'secao') (c.acesso ? acesso : campos)[c.nome] = d[c.nome] ?? '';
+        const r = await chamar('cadastro_salvar', { tabela, id: l ? l.id : '', campos, acesso, uid: novoUid() });
         if (!r.ok) return erro(r.erro);
         cad.dados = r.tabelas;
         cad.quando = Date.now();

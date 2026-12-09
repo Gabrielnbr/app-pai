@@ -255,6 +255,8 @@ select, textarea {
 .campo.meia { grid-column: auto; }
 .campo legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
 .ajuda { display: block; font-weight: 400; font-size: 0.85rem; color: var(--suave); margin-top: 4px; }
+.secao-form { grid-column: 1 / -1; border-top: 1px solid var(--borda); padding-top: 14px; margin: 4px 0 12px; }
+.secao-form h3 { margin: 0; font-size: 1.05rem; }
 
 .grupo-botoes { display: flex; flex-wrap: wrap; gap: 8px; }
 .grupo-botoes label { position: relative; margin: 0; font-weight: 600; flex: 1 1 0; }
