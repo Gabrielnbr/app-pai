@@ -323,7 +323,8 @@ main.largo { max-width: 1180px; }
 .cad-ferramentas summary { cursor: pointer; font-weight: 600; color: var(--primaria); }
 .cad-filtros { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 10px 12px; margin-top: 12px; }
 .campo-mini { margin: 0; font-size: 0.9rem; }
-.campo-mini select { padding: 8px 10px; font-size: 1rem; margin-top: 4px; }
+.campo-mini select, .campo-mini input { padding: 8px 10px; font-size: 1rem; margin-top: 4px; }
+.busca-hist { margin: 0 0 10px; }
 .campo-mini.sentido { display: flex; align-items: flex-end; }
 .campo-mini.sentido .chip { width: 100%; min-height: 42px; cursor: pointer; font: inherit; }
 .cad-cartoes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }

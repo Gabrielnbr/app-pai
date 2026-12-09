@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.14.0';
+const VERSAO = '0.15.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -25,12 +25,13 @@ const BLOQUEIO_MIN = 15;
 const STATUS_DOSE = ['Pendente', 'Administrado', 'Recusado', 'Não administrado', 'Cancelado'];
 const TOLERANCIA_MIN = 30;      // D2: Pendente passa a "atrasada" 30 min depois do previsto
 const RETROATIVO_HORAS = 48;    // D3: enfermagem lança até 48 h para trás; mais que isso, só admin
-const ATRASO_OBS_MIN = 60;      // D4: lançado mais de 1 h depois de dado exige observação
+// D19: lançado em outro plantão (não no mesmo em que aconteceu) exige o motivo do atraso na observação
 const FUNCOES_FORA_DA_DOSE = ['Médico(a)', 'Terapeuta'];
 
 // Histórico e correção (P11, telas.md T5)
-const HISTORICO_DIAS = 15;
-const CORRIGE_HORAS = 24;       // enfermagem corrige até 24 h depois de lançar; admin, sempre; leitura, nunca
+const HISTORICO_DIAS = 5;         // padrão do Histórico; com período escolhido, até HISTORICO_MAX_DIAS
+const HISTORICO_MAX_DIAS = 93;
+const CORRIGE_PLANTOES = 3;     // D19: enfermagem corrige até 3 plantões depois do que lançou; admin, sempre; leitura, nunca
 const DESTAQUES_SINAIS = {      // T5: valores que aparecem em destaque no histórico
   pa_sistolica: function (n) { return n >= 130; },
   pa_diastolica: function (n) { return n <= 70; },
@@ -393,8 +394,8 @@ function validarRegistro_(u, dados, agora, tz, exigirMotivoAtraso, semLimiteRetr
     return { erro: 'Mais de ' + RETROATIVO_HORAS + ' h atrás: só um admin pode lançar.' };
   }
   const observacao = String(dados.observacao || '').trim().slice(0, 500);
-  if (exigirMotivoAtraso !== false && agora - quando > ATRASO_OBS_MIN * 60000 && !observacao) {
-    return { erro: 'Lançado mais de 1 h depois: escreva o motivo do atraso na observação.' };
+  if (exigirMotivoAtraso !== false && turnoDe_(quando, tz).indice < turnoDe_(agora, tz).indice && !observacao) {
+    return { erro: 'Lançado depois da troca de plantão: escreva o motivo do atraso na observação.' };
   }
   return { responsavel: responsavel, quando: quando, observacao: observacao };
 }
@@ -559,7 +560,9 @@ function doseTexto_(dose, unidade) {
 // ---------------------------------------------------------------- Histórico e correção
 
 /**
- * Últimos HISTORICO_DIAS dias de um paciente, do dia mais recente para o mais antigo; dentro do dia, por hora.
+ * Registros de um paciente por dia em que aconteceram (data_hora, não a data do lançamento): os últimos HISTORICO_DIAS
+ * dias ou, com dados.de/dados.ate (aaaa-MM-dd), esse período (até HISTORICO_MAX_DIAS dias).
+ * Do dia mais recente para o mais antigo; dentro do dia, por hora.
  * Doses entram no dia em que estavam previstas (esporádicas: no dia em que foram dadas). O saldo hídrico é do dia
  * do calendário (00h–24h). dados: { paciente_id? } — sem ele, o primeiro paciente ativo.
  */
@@ -568,23 +571,27 @@ function historico_(u, dados) {
   const agora = new Date();
   const pacientes = tabela_('paciente').linhas.filter(function (p) { return ativo_(p.ativo); });
   const paciente = pacientes.filter(function (p) { return p.id === dados.paciente_id; })[0] || pacientes[0];
-  const resposta = { ok: true, paciente_id: paciente ? paciente.id : '', dias_mostrados: HISTORICO_DIAS, dias: [] };
+  const periodo = periodoHistorico_(dados, agora, tz);
+  if (periodo.erro) return { ok: false, erro: periodo.erro };
+  const desde = periodo.de;
+  const ate = periodo.ate;
+  const resposta = { ok: true, paciente_id: paciente ? paciente.id : '', dias_mostrados: periodo.dias,
+    de: periodo.de, ate: periodo.ate, escolhido: periodo.escolhido, dias: [] };
   if (!paciente) return resposta;
 
-  const desde = chaveDiaDe_(new Date(agora.getTime() - (HISTORICO_DIAS - 1) * 864e5), tz);
   const equipe = indexar_(tabela_('equipe').linhas);
   const meds = indexar_(tabela_('medicamento').linhas);
   const dias = {};
   const noDia = function (quando) {
     const chave = chaveDiaDe_(quando, tz);
-    if (chave < desde) return null;
+    if (chave < desde || chave > ate) return null;
     if (!dias[chave]) {
       dias[chave] = { chave: chave, data: Utilities.formatDate(quando, tz, 'dd/MM/yyyy'),
         doses: [], sinais: [], hidrico: [], evacuacao: [], entrada_ml: 0, saida_ml: 0, saldo_ml: 0 };
     }
     return dias[chave];
   };
-  // Parte comum a todo item. `lancadoEm` = quando foi lançado (base dos 24 h); null = não se corrige por aqui.
+  // Parte comum a todo item. `lancadoEm` = quando foi lançado (base dos 3 plantões); null = não se corrige por aqui.
   const item = function (l, quando, tipo, lancadoEm) {
     return {
       registro: tipo, id: l.id, ordem: quando.getTime(),
@@ -665,28 +672,55 @@ function historico_(u, dados) {
   return resposta;
 }
 
+/** Período do Histórico em chaves aaaaMMdd: { de, ate, dias, escolhido } ou { erro }. */
+function periodoHistorico_(dados, agora, tz) {
+  const hoje = chaveDiaDe_(agora, tz);
+  const chave = function (v) { const m = String(v || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? m[1] + m[2] + m[3] : ''; };
+  const de = chave(dados.de), ate = chave(dados.ate);
+  if (!dados.de && !dados.ate) {
+    return { de: chaveDiaDe_(new Date(agora.getTime() - (HISTORICO_DIAS - 1) * 864e5), tz), ate: hoje, dias: HISTORICO_DIAS, escolhido: false };
+  }
+  if (!de || !ate) return { erro: 'Escolha a data de início e a de fim.' };
+  if (de > ate) return { erro: 'A data de início é depois da data de fim.' };
+  const dias = diaNumero_(ate) - diaNumero_(de) + 1;
+  if (dias > HISTORICO_MAX_DIAS) return { erro: 'Escolha um período de até ' + HISTORICO_MAX_DIAS + ' dias.' };
+  return { de: de, ate: ate, dias: dias, escolhido: true };
+}
+
 /**
- * Quem pode corrigir a linha l: admin sempre; leitura nunca; enfermagem até CORRIGE_HORAS depois de lançar e só se
- * foi a responsável ou se a hora do registro cai num plantão em que ela estava na Escala. Devolve o motivo ou ''.
+ * Quem pode corrigir a linha l: admin sempre; leitura nunca; enfermagem até CORRIGE_PLANTOES plantões depois do plantão
+ * em que lançou e só se foi a responsável ou se a hora do registro cai num plantão em que ela estava na Escala.
+ * Devolve o motivo ou ''.
  */
 function motivoNaoCorrige_(u, l, lancadoEm, agora, tz) {
   if (PODE_REGISTRAR.indexOf(u.perfil) < 0) return 'Seu perfil só pode ver.';
   if (u.perfil === 'admin') return '';
   const quando = lerData_(lancadoEm, tz);
-  if (!quando || agora - quando > CORRIGE_HORAS * 3600000) return 'Lançado há mais de ' + CORRIGE_HORAS + ' h: só um admin pode corrigir.';
+  if (!quando || turnoDe_(agora, tz).indice - turnoDe_(quando, tz).indice > CORRIGE_PLANTOES) {
+    return 'Lançado há mais de ' + CORRIGE_PLANTOES + ' plantões: só um admin pode corrigir.';
+  }
   const minha = !!u.equipe_id && (l.responsavel_id === u.equipe_id
     || estavaDePlantao_(u.equipe_id, lerData_(l.data_hora || l.data_hora_prevista, tz), tz));
   return minha ? '' : 'Só corrige quem foi o responsável ou estava de plantão na hora. Fale com o admin.';
 }
 
-/** A pessoa estava na Escala (Prevista) no plantão que contém esse momento? Noturno pertence ao dia em que começou. */
-function estavaDePlantao_(equipeId, quando, tz) {
-  if (!quando) return false;
+/**
+ * Plantão que contém o momento: Diurno 07h–19h; Noturno 19h–07h, que pertence ao dia em que começou.
+ * `indice` conta plantões seguidos (dois por dia): a diferença entre dois índices = quantos plantões se passaram.
+ */
+function turnoDe_(quando, tz) {
   const hora = Number(Utilities.formatDate(quando, tz, 'H'));
   const turno = hora >= 7 && hora < 19 ? 'Diurno' : 'Noturno';
   const inicio = hora < 7 ? new Date(quando.getTime() - 864e5) : quando;
-  return pessoasDoTurno_(Utilities.formatDate(inicio, tz, 'yyyyMMdd'), turno, {})
-    .some(function (p) { return p.id === equipeId; });
+  const chave = Utilities.formatDate(inicio, tz, 'yyyyMMdd');
+  return { turno: turno, chave: chave, indice: diaNumero_(chave) * 2 + (turno === 'Noturno' ? 1 : 0) };
+}
+
+/** A pessoa estava na Escala (Prevista) no plantão que contém esse momento? */
+function estavaDePlantao_(equipeId, quando, tz) {
+  if (!quando) return false;
+  const t = turnoDe_(quando, tz);
+  return pessoasDoTurno_(t.chave, t.turno, {}).some(function (p) { return p.id === equipeId; });
 }
 
 /**

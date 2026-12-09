@@ -616,13 +616,21 @@ $('dose-prescricao').addEventListener('change', () => {
 });
 
 /** As mesmas regras do servidor, para avisar na hora (o servidor confere de novo). */
+/** Plantão de um momento contado em sequência (2 por dia: 07h–19h e 19h–07h); a diferença = plantões que passaram. */
+function indicePlantao(d) {
+  const inicio = new Date(d.getTime() - 7 * 3600000);   // 07:00 vira 00:00: cada metade do dia é um plantão
+  return (Date.UTC(inicio.getFullYear(), inicio.getMonth(), inicio.getDate()) / 864e5) * 2 + (inicio.getHours() >= 12 ? 1 : 0);
+}
+
 function conferirHora(dataHora, observacao, exigirMotivoAtraso = true) {
   const quando = new Date(dataHora);
   if (isNaN(quando)) return 'Hora inválida.';
   const atraso = Date.now() - quando.getTime();
   if (atraso < -5 * 60000) return 'A hora não pode estar no futuro.';
   if (atraso > 48 * 3600000 && !ehAdmin()) return 'Mais de 48 h atrás: só um admin pode lançar.';
-  if (exigirMotivoAtraso && atraso > 3600000 && !observacao) return 'Mais de 1 h atrás: escreva o motivo do atraso na observação.';
+  if (exigirMotivoAtraso && indicePlantao(quando) < indicePlantao(new Date()) && !observacao) {
+    return 'Lançado depois da troca de plantão: escreva o motivo do atraso na observação.';
+  }
   return '';
 }
 
@@ -1347,7 +1355,7 @@ async function carregarHistorico() {
   const meu = ++pedidoHist;
   const paciente = pacienteHist || (historico && historico.r.paciente_id) || '';
   try {
-    const r = await chamar('historico', { paciente_id: paciente });
+    const r = await chamar('historico', { paciente_id: paciente, ...(hist.de && hist.ate ? { de: hist.de, ate: hist.ate } : {}) });
     if (meu !== pedidoHist) return;                 // chegou outra resposta mais nova (trocou o paciente)
     if (r.ok) {
       historico = { r, quando: Date.now() };
@@ -1372,14 +1380,35 @@ function rotuloDia(d) {
   return `${dia.toLocaleDateString('pt-BR', { weekday: 'long' })} · ${curto}`;
 }
 
+/** Filtros, busca, ordem e período do Histórico (como em Cadastros). O período vai ao servidor; o resto filtra aqui. */
+const hist = { busca: '', filtros: {}, ordem: 'ocorreu', desc: true, de: '', ate: '' };
+if (historico && historico.r.escolhido) {   // volta no último período escolhido
+  const iso = (k) => `${k.slice(0, 4)}-${k.slice(4, 6)}-${k.slice(6, 8)}`;
+  hist.de = iso(historico.r.de); hist.ate = iso(historico.r.ate);
+}
+const ORDENS_HIST = { ocorreu: 'Quando ocorreu', lancado: 'Quando foi lançado', responsavel: 'Responsável' };
+const SITUACOES_HIST = ['Administrado', 'Recusado', 'Não administrado', 'Sem registro'];
+const BUSCA_TIPO = { dose: 'dose medicamento', sinais: 'sinais vitais', hidrico: 'hídrico', evacuacao: 'evacuação bristol' };
+const situacaoHist = (i) => (i.registro !== 'dose' ? '' : i.status === 'Pendente' ? 'Sem registro' : i.status);
+const dataCurta = (i) => `${i.data_hora.slice(8, 10)}/${i.data_hora.slice(5, 7)}`;
+/** "09/12/2026 13:40" → "202612091340" (para ordenar); vazio fica no fim. */
+const chaveLancado = (t) => { const m = String(t || '').match(/^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2})/); return m ? m[3] + m[2] + m[1] + m[4] + m[5] : null; };
+const FILTROS_CAMPOS_HIST = [
+  ['responsavel', 'Responsável', (i) => i.responsavel],
+  ['situacao', 'Situação da dose', situacaoHist],
+  ['remedio', 'Medicamento', (i) => i.remedio || ''],
+];
+
 function desenharHistorico() {
   if (!estado) return;
   const tela = $('tela-historico');
   const r = historico && historico.r;
   const pendentes = fila().length;
+  const fmt = (k) => `${k.slice(6, 8)}/${k.slice(4, 6)}`;
+  const titulo = r && r.escolhido ? `Histórico (${fmt(r.de)} a ${fmt(r.ate)})` : 'Histórico (últimos 5 dias)';
 
   const topo = [
-    el('h2', { class: 'titulo-secao' }, 'Histórico (últimos 15 dias)'),
+    el('h2', { class: 'titulo-secao' }, titulo),
     estado.varios_pacientes ? el('label', { class: 'campo' }, 'Paciente',
       el('select', { onchange: (ev) => { pacienteHist = ev.target.value; historico = null; desenharHistorico(); carregarHistorico(); } },
         estado.pacientes.map((p) => el('option', { value: p.id, selected: !!r && r.paciente_id === p.id }, p.nome)))) : null,
@@ -1387,25 +1416,95 @@ function desenharHistorico() {
       type: 'button', class: 'chip' + (f === filtroHist ? ' ativo' : ''), onclick: () => { filtroHist = f; desenharHistorico(); },
     }, f))),
     pendentes ? el('p', { class: 'etiqueta-envio' }, `⬆ ${pendentes} registro(s) a caminho da planilha: aparecem aqui quando chegarem.`) : null,
-    el('p', { class: 'nota' }, historico ? `Atualizado às ${horaDe(historico.quando)}. ` : 'Carregando… ',
+  ];
+  if (!r) return preencher(tela, topo, el('p', { class: 'nota' }, 'Carregando…'));
+
+  const itens = r.dias.flatMap((d) => [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao]);
+  const seletor = (rotulo, valor, opcoes, mudou) => el('label', { class: 'campo-mini' }, rotulo,
+    el('select', { onchange: (ev) => mudou(ev.target.value) },
+      opcoes.map((o) => el('option', { value: o, selected: o === valor }, o))));
+  const data = (rotulo, chave) => el('label', { class: 'campo-mini' }, rotulo,
+    el('input', { type: 'date', value: hist[chave], max: new Date().toLocaleDateString('sv-SE'),
+      onchange: (ev) => { hist[chave] = ev.target.value; } }));
+  const textoSentido = () => (hist.ordem === 'responsavel' ? (hist.desc ? 'Z → A' : 'A → Z')
+    : hist.desc ? 'Mais recente primeiro' : 'Mais antigo primeiro');
+  const botaoSentido = el('button', { class: 'chip', type: 'button', onclick: () => {
+    hist.desc = !hist.desc; botaoSentido.textContent = '⇅ ' + textoSentido(); desenharListaHist();
+  } }, '⇅ ' + textoSentido());
+
+  const ferramentas = el('details', { class: 'cartao cad-ferramentas', open: window.innerWidth >= 768 || r.escolhido },
+    el('summary', { id: 'hist-resumo' }),
+    el('p', { class: 'nota' }, 'Período pela data em que aconteceu (não a do lançamento). Sem período: últimos 5 dias.'),
+    el('div', { class: 'cad-filtros' },
+      data('De', 'de'), data('Até', 'ate'),
+      el('div', { class: 'campo-mini sentido' }, el('button', { class: 'chip ativo', type: 'button', onclick: () => {
+        if (!hist.de || !hist.ate) return avisar('Escolha a data de início e a de fim.', 4);
+        if (hist.de > hist.ate) return avisar('A data de início é depois da data de fim.', 4);
+        avisar('Buscando o período…', 2); carregarHistorico();
+      } }, 'Buscar período')),
+      r.escolhido ? el('div', { class: 'campo-mini sentido' }, el('button', { class: 'chip', type: 'button', onclick: () => {
+        hist.de = ''; hist.ate = ''; avisar('Voltando aos últimos 5 dias…', 2); carregarHistorico();
+      } }, '↺ Últimos 5 dias')) : null,
+      FILTROS_CAMPOS_HIST.map(([k, rotulo, valorDe]) => {
+        const valores = k === 'situacao' ? SITUACOES_HIST
+          : [...new Set(itens.map(valorDe).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+        return seletor(rotulo, hist.filtros[k] || 'Todos', ['Todos', ...valores], (v) => {
+          if (v === 'Todos') delete hist.filtros[k]; else hist.filtros[k] = v;
+          desenharListaHist();
+        });
+      }),
+      el('label', { class: 'campo-mini' }, 'Ordenar por',
+        el('select', { onchange: (ev) => { hist.ordem = ev.target.value; botaoSentido.textContent = '⇅ ' + textoSentido(); desenharListaHist(); } },
+          Object.entries(ORDENS_HIST).map(([k, t]) => el('option', { value: k, selected: k === hist.ordem }, t)))),
+      el('div', { class: 'campo-mini sentido' }, botaoSentido)));
+
+  preencher(tela, topo,
+    el('input', { type: 'search', class: 'busca-hist', placeholder: 'Buscar no histórico…', value: hist.busca, 'aria-label': 'Buscar',
+      oninput: (ev) => { hist.busca = ev.target.value; desenharListaHist(); } }),
+    ferramentas,
+    el('p', { class: 'nota' }, `Atualizado às ${horaDe(historico.quando)}. `,
       el('button', { class: 'btn-link', type: 'button', onclick: () => { avisar('Atualizando…', 2); carregarHistorico(); } }, 'Atualizar'),
       estado.pode_registrar ? ' · Toque num registro com ✎ para corrigir.' : ''),
-  ];
-  if (!r) return preencher(tela, topo);
+    el('div', { id: 'hist-lista' }));
+  desenharListaHist();
+}
 
+/** Só a lista (a busca não perde o foco ao digitar). */
+function desenharListaHist() {
+  const r = historico && historico.r;
+  const caixa = $('hist-lista');
+  if (!r || !caixa) return;
   const tipo = FILTROS_HIST[filtroHist];
-  const dias = r.dias.map((d) => {
-    const itens = [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao]
-      .filter((i) => !tipo || i.registro === tipo)
-      .sort((a, b) => a.ordem - b.ordem);
-    if (!itens.length && tipo) return null;
-    return [
-      el('h3', { class: 'dia' }, rotuloDia(d)),
-      tipo ? null : resumoDia(d),
-      el('div', { class: 'lista' }, itens.map(linhaHist)),
-    ];
-  }).filter(Boolean);
-  preencher(tela, topo, dias.length ? dias : el('p', { class: 'nota' }, 'Nada registrado nesse período.'));
+  const palavras = semAcento(hist.busca).split(/\s+/).filter(Boolean);
+  const passa = (i) => (!tipo || i.registro === tipo)
+    && FILTROS_CAMPOS_HIST.every(([k, , valorDe]) => !hist.filtros[k] || valorDe(i) === hist.filtros[k])
+    && (!palavras.length || palavras.every((p) => semAcento([BUSCA_TIPO[i.registro], i.remedio, i.dose, i.status, i.responsavel, i.observacao,
+      i.registrado_por, i.valores ? Object.values(i.valores).join(' ') : ''].join(' ')).includes(p)));
+  const sentido = hist.desc ? -1 : 1;
+  const todos = r.dias.flatMap((d) => [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao]);
+  const filtrado = todos.filter(passa);
+  const filtrando = !!tipo || Object.keys(hist.filtros).length || palavras.length;
+  const nFiltros = Object.keys(hist.filtros).length;
+  const resumo = $('hist-resumo');
+  if (resumo) resumo.textContent = `Período, filtros e ordem${nFiltros ? ` (${nFiltros} filtro${nFiltros > 1 ? 's' : ''})` : ''} · ${filtrado.length} de ${todos.length}`;
+
+  let conteudo;
+  if (hist.ordem === 'ocorreu') {     // agrupado por dia
+    conteudo = [...r.dias].sort((a, b) => sentido * a.chave.localeCompare(b.chave)).map((d) => {
+      const itens = [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao].filter(passa).sort((a, b) => sentido * (a.ordem - b.ordem));
+      if (!itens.length && filtrando) return null;
+      return [el('h3', { class: 'dia' }, rotuloDia(d)), filtrando ? null : resumoDia(d), el('div', { class: 'lista' }, itens.map((i) => linhaHist(i)))];
+    }).filter(Boolean);
+  } else {                            // lista corrida, com a data em cada linha
+    const chave = hist.ordem === 'lancado' ? (i) => chaveLancado(i.registrado_em) : (i) => i.responsavel || null;
+    const lista = filtrado.sort((a, b) => {
+      const x = chave(a), y = chave(b);
+      if (x === null || y === null) return x === y ? b.ordem - a.ordem : x === null ? 1 : -1;   // vazios no fim
+      return sentido * x.localeCompare(y, 'pt-BR') || b.ordem - a.ordem;
+    });
+    conteudo = lista.length ? [el('div', { class: 'lista' }, lista.map((i) => linhaHist(i, true)))] : [];
+  }
+  preencher(caixa, conteudo.length ? conteudo : el('p', { class: 'nota' }, filtrando ? 'Nada com esses filtros.' : 'Nada registrado nesse período.'));
 }
 
 function resumoDia(d) {
@@ -1438,7 +1537,8 @@ function textoSinais(i) {
   return partes.flatMap((p, k) => (k ? [' · ', p] : [p]));
 }
 
-function linhaHist(i) {
+/** Uma linha do Histórico; comData: lista corrida (mostra a data e quando foi lançado). */
+function linhaHist(i, comData = false) {
   let icone;
   let titulo;
   let detalhe = '';
@@ -1464,11 +1564,12 @@ function linhaHist(i) {
     class: 'linha-hist' + (pode ? ' corrigivel' : ''), type: pode ? 'button' : null,
     onclick: pode ? () => abrirCorrecao(i) : null,
   },
-  el('span', { class: 'hora' }, i.hora),
+  el('span', { class: 'hora' }, comData ? [dataCurta(i), el('br'), i.hora] : i.hora),
   el('span', { class: 'corpo' },
     el('span', {}, icone, ' ', titulo),
     detalhe ? el('span', { class: 'nota' }, detalhe) : null,
     i.responsavel ? el('span', { class: 'nota' }, i.responsavel) : null,
+    comData && i.registrado_em ? el('span', { class: 'nota' }, `Lançado ${i.registrado_em}`) : null,
     i.observacao ? el('span', { class: 'nota' }, '“' + i.observacao + '”') : null,
     corrigindo ? el('span', { class: 'etiqueta-envio' }, '⬆ correção a caminho') : null),
   el('span', { class: 'lapis', 'aria-hidden': 'true' }, pode ? '✎' : ''));
