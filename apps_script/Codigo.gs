@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.11.0';
+const VERSAO = '0.11.2';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -336,7 +336,7 @@ function doseEsporadica_(u, dados) {
   const agora = new Date();
   const p = indexar_(tabela_('prescricao').linhas)[dados.prescricao_id];
   if (!p || p.tipo !== 'Esporádica' || !ativo_(p.ativo)) {
-    return { ok: false, erro: 'Escolha um remédio da lista.' };
+    return { ok: false, erro: 'Escolha um medicamento da lista.' };
   }
   const comum = validarRegistro_(u, dados, agora, tz);
   if (comum.erro) return { ok: false, erro: comum.erro };
@@ -952,7 +952,7 @@ const ROTULOS_CAD_ = {
   nome: 'Nome', data_nascimento: 'Data de nascimento', observacao: 'Observação', funcao: 'Função',
   especialidade_id: 'Especialidade', email: 'E-mail', principio_ativo: 'Princípio ativo', concentracao_valor: 'Concentração',
   concentracao_unidade: 'Unidade de concentração', por_quantidade: 'Por', por_unidade: 'Unidade de apresentação', forma: 'Forma',
-  paciente_id: 'Paciente', medicamento_id: 'Remédio', tipo: 'Tipo', dose: 'Dose', unidade: 'Unidade', via: 'Via',
+  paciente_id: 'Paciente', medicamento_id: 'Medicamento', tipo: 'Tipo', dose: 'Dose', unidade: 'Unidade', via: 'Via',
   posologia: 'Orientação', horarios: 'Horários', data_inicio: 'Início', data_fim: 'Fim', profissional_id: 'Profissional',
   dia_semana: 'Dia da semana', frequencia: 'Frequência', local: 'Local', hora_inicio: 'Início', hora_fim: 'Fim',
 };
@@ -964,11 +964,11 @@ const DEPENDENTES_ = {
   especialidade: [['equipe', 'especialidade_id', 'pessoa(s) ativa(s) da equipe']],
   equipe: [['agenda_recorrente', 'profissional_id', 'atendimento(s) fixo(s) ativo(s)']],
   // listas: o uso é pelo nome (4º item)
-  unidade_concentracao: [['medicamento', 'concentracao_unidade', 'remédio(s) ativo(s)', 'nome'],
+  unidade_concentracao: [['medicamento', 'concentracao_unidade', 'medicamento(s) ativo(s)', 'nome'],
     ['prescricao', 'unidade', 'prescrição(ões) ativa(s)', 'nome']],
-  unidade_apresentacao: [['medicamento', 'por_unidade', 'remédio(s) ativo(s)', 'nome'],
+  unidade_apresentacao: [['medicamento', 'por_unidade', 'medicamento(s) ativo(s)', 'nome'],
     ['prescricao', 'unidade', 'prescrição(ões) ativa(s)', 'nome']],
-  forma_farmaceutica: [['medicamento', 'forma', 'remédio(s) ativo(s)', 'nome']],
+  forma_farmaceutica: [['medicamento', 'forma', 'medicamento(s) ativo(s)', 'nome']],
   via_administracao: [['prescricao', 'via', 'prescrição(ões) ativa(s)', 'nome']],
 };
 

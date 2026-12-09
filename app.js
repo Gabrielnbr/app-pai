@@ -938,7 +938,7 @@ const listaSimples = (titulo, singular, icone, nota) => ({
 
 const CAD_UI = {
   medicamento: {
-    titulo: 'Remédios', singular: 'remédio', icone: '💊', cartao: (l) => l.nome,
+    titulo: 'Medicamentos', singular: 'medicamento', icone: '💊', cartao: (l) => l.nome,
     campos: [
       { nome: 'nome', rotulo: 'Nome', exemplo: 'Ex.: Acu Fresh', ordenar: true },
       { nome: 'principio_ativo', rotulo: 'Princípio ativo', exemplo: 'Ex.: carmelose sódica', ordenar: true, mostrar: textoPrincipio,
@@ -957,12 +957,12 @@ const CAD_UI = {
   },
   prescricao: {
     titulo: 'Prescrições', singular: 'prescrição', feminino: true, icone: '📝',
-    nota: 'Mudar paciente, remédio, tipo, dose, unidade, via ou horários cria uma nova versão que vale a partir de hoje; '
+    nota: 'Mudar paciente, medicamento, tipo, dose, unidade, via ou horários cria uma nova versão que vale a partir de hoje; '
       + 'a antiga é desativada e fica no histórico.',
     cartao: (l) => `${nomeCad('medicamento', l.medicamento_id)} — ${doseTexto(l.dose, l.unidade)}`,
     campos: [
       { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'lista', ref: 'paciente', opcoes: (l) => opcoesCad('paciente', l.paciente_id), filtro: true, ordenar: true },
-      { nome: 'medicamento_id', rotulo: 'Remédio', tipo: 'lista', ref: 'medicamento', opcoes: (l) => opcoesCad('medicamento', l.medicamento_id), filtro: true, ordenar: true },
+      { nome: 'medicamento_id', rotulo: 'Medicamento', tipo: 'lista', ref: 'medicamento', opcoes: (l) => opcoesCad('medicamento', l.medicamento_id), filtro: true, ordenar: true },
       { nome: 'tipo', rotulo: 'Tipo', tipo: 'botoes', opcoes: ['Regular', 'Esporádica'], ajuda: 'Esporádica = “se necessário”, sem horários', filtro: true },
       { nome: 'dose', rotulo: 'Dose', tipo: 'numero', meia: true, ordenar: true },
       { nome: 'unidade', rotulo: 'Unidade', tipo: 'lista', meia: true, filtro: true,
@@ -1029,11 +1029,11 @@ const CAD_UI = {
     ],
   },
   unidade_concentracao: listaSimples('Unid. de concentração', 'unidade', '⚖️',
-    'Quanto de substância: o “600 mg” de “600 mg por sachê”. Nome em uso por um remédio não muda: cadastre o novo e desative o antigo.'),
+    'Quanto de substância: o “600 mg” de “600 mg por sachê”. Nome em uso por um medicamento não muda: cadastre o novo e desative o antigo.'),
   unidade_apresentacao: listaSimples('Unid. de apresentação', 'unidade', '📦',
-    'Em que o remédio vem e se dá: o “sachê” de “600 mg por sachê” (comprimido, ml, gota…). Também aparece na dose da prescrição.'),
-  forma_farmaceutica: listaSimples('Formas', 'forma', '💠', 'Forma do remédio: comprimido, gotas, granulado…'),
-  via_administracao: listaSimples('Vias', 'via', '💧', 'Por onde o remédio entra: oral, ocular, nasal… Aparece na prescrição.'),
+    'Em que o medicamento vem e é administrado: o “sachê” de “600 mg por sachê” (comprimido, ml, gota…). Também aparece na dose da prescrição.'),
+  forma_farmaceutica: listaSimples('Formas', 'forma', '💠', 'Forma do medicamento: comprimido, gotas, granulado…'),
+  via_administracao: listaSimples('Vias', 'via', '💧', 'Por onde o medicamento entra: oral, ocular, nasal… Aparece na prescrição.'),
 };
 
 /** Texto que a pessoa vê de um campo (nome no lugar do id). */
@@ -1228,7 +1228,7 @@ function abrirCadastro(l) {
         cad.quando = Date.now();
         avisar(r.mensagem || 'Salvo ✓', r.nova_versao ? 6 : 3);
         voltar();
-        carregarHoje(true);        // remédios, equipe e prescrições aparecem na tela Hoje
+        carregarHoje(true);        // medicamentos, equipe e prescrições aparecem na tela Hoje
       } catch (err) {
         erro('Sem conexão: não foi salvo. Tente de novo.');
       } finally {
