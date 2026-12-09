@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.18.1';
+const VERSAO = '0.19.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -849,15 +849,24 @@ function diaNumero_(chave) {
   return Date.UTC(Number(chave.slice(0, 4)), Number(chave.slice(4, 6)) - 1, Number(chave.slice(6, 8))) / 864e5;
 }
 
-/** A regra da agenda vale nesse dia? (ativa, dia da semana, período e, se quinzenal, a semana certa) */
+/** De quantas em quantas semanas a agenda repete (0.19.0: além de semanal e quinzenal, a cada 3 ou 4). */
+const SEMANAS_DA_FREQUENCIA = { 'Semanal': 1, 'Quinzenal': 2, 'A cada 3 semanas': 3, 'A cada 4 semanas': 4 };
+
+/**
+ * A regra da agenda vale nesse dia? Ativa, um dos dias marcados ("Terça, Quinta"), dentro do período e na semana certa:
+ * as semanas são de calendário (domingo a sábado), contadas a partir da semana do início, como no Google Agenda.
+ */
 function regraValeNoDia_(r, chave) {
   if (!r || !ativo_(r.ativo)) return false;
   const n = diaNumero_(chave);
-  if (DIAS_SEMANA[(n + 4) % 7] !== r.dia_semana) return false;   // 01/01/1970 foi quinta-feira
+  const dias = String(r.dia_semana || '').split(',').map(function (d) { return d.trim(); });
+  if (dias.indexOf(DIAS_SEMANA[(n + 4) % 7]) < 0) return false;   // 01/01/1970 foi quinta-feira
   const ini = chaveDia_(r.data_inicio);
   if (!ini || chave < ini) return false;
   if (r.data_fim && chave > chaveDia_(r.data_fim)) return false;
-  return r.frequencia !== 'Quinzenal' || Math.floor((n - diaNumero_(ini)) / 7) % 2 === 0;
+  const cada = SEMANAS_DA_FREQUENCIA[r.frequencia] || 1;
+  const semana = function (x) { return Math.floor((x + 4) / 7); };   // semana que começa no domingo
+  return (semana(n) - semana(diaNumero_(ini))) % cada === 0;
 }
 
 /**
@@ -1098,7 +1107,7 @@ const CADASTROS_ = {
     tipo: 'lista:tipo_prescricao!', dose: 'numero!', unidade: 'nome:unidade_concentracao|unidade_apresentacao!', via: 'nome:via_administracao!', posologia: 'texto',
     horarios: 'horarios', data_inicio: 'data!', data_fim: 'data', observacao: 'texto' },
     versao: ['paciente_id', 'medicamento_id', 'tipo', 'dose', 'unidade', 'via', 'horarios'] },
-  agenda_recorrente: { prefixo: 'AGR', campos: { profissional_id: 'id:equipe!', dia_semana: 'lista:dia_semana!',
+  agenda_recorrente: { prefixo: 'AGR', campos: { profissional_id: 'id:equipe!', dia_semana: 'dias!',
     frequencia: 'lista:frequencia!', local: 'lista:local!', hora_inicio: 'hora!', hora_fim: 'hora!', data_inicio: 'data!',
     data_fim: 'data', observacao: 'texto' },
     versao: ['profissional_id', 'local', 'hora_inicio', 'hora_fim'] },
@@ -1109,7 +1118,7 @@ const LISTAS_CAD_ = {
   tipo_prescricao: ['Regular', 'Esporádica'],
   sentido_hidrico: ['Entrada', 'Saída'],
   dia_semana: DIAS_SEMANA,
-  frequencia: ['Semanal', 'Quinzenal'],
+  frequencia: Object.keys(SEMANAS_DA_FREQUENCIA),
   local: LOCAIS,
 };
 
@@ -1119,7 +1128,7 @@ const ROTULOS_CAD_ = {
   concentracao_unidade: 'Unidade de concentração', por_quantidade: 'Por', por_unidade: 'Unidade de apresentação', forma: 'Forma',
   paciente_id: 'Paciente', medicamento_id: 'Medicamento', tipo: 'Tipo', dose: 'Dose', unidade: 'Unidade', via: 'Via',
   posologia: 'Orientação', horarios: 'Horários', data_inicio: 'Início', data_fim: 'Fim', profissional_id: 'Profissional',
-  dia_semana: 'Dia da semana', frequencia: 'Frequência', sentido: 'Entrada ou saída', local: 'Local', hora_inicio: 'Início', hora_fim: 'Fim',
+  dia_semana: 'Dias da semana', frequencia: 'Repetir', sentido: 'Entrada ou saída', local: 'Local', hora_inicio: 'Início', hora_fim: 'Fim',
 };
 
 /** Quem usa quem: não deixa desativar o que ainda é usado por um cadastro ativo. */
@@ -1212,6 +1221,11 @@ function lerCampoCad_(tipo, bruto) {
     return { valor: lista.sort().join(', ') };
   }
   if (tipo.indexOf('lista:') === 0) return LISTAS_CAD_[tipo.slice(6)].indexOf(s) >= 0 ? { valor: s } : { erro: 'opção inválida' };
+  if (tipo === 'dias') {   // "Quinta, Terça" → "Terça, Quinta" (na ordem da semana, sem repetir)
+    const marcados = s.split(',').map(function (d) { return d.trim(); }).filter(Boolean);
+    if (marcados.some(function (d) { return DIAS_SEMANA.indexOf(d) < 0; })) return { erro: 'dia da semana inválido' };
+    return { valor: DIAS_SEMANA.filter(function (d) { return marcados.indexOf(d) >= 0; }).join(', ') };
+  }
   if (tipo.indexOf('nome:') === 0) {
     const existe = tipo.slice(5).split('|').some(function (aba) {
       return tabela_(aba).linhas.some(function (l) { return ativo_(l.ativo) && l.nome === s; });
