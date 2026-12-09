@@ -737,9 +737,9 @@ function campo(c) {
       break;
     }
     case 'dias':
-      // dias da semana como no Google Agenda (D S T Q Q S S); marca um ou vários; vai como "Terça, Quinta"
-      entrada = el('div', { class: 'grupo-botoes dias' }, DIAS_SEMANA.map((dia) => el('label', { title: dia },
-        el('input', { type: 'checkbox', name: c.nome, value: dia, 'data-grupo': '1', 'aria-label': dia }), el('span', {}, dia[0]))));
+      // dias da semana pelo nome (Domingo … Sábado); marca um ou vários; vai como "Terça, Quinta"
+      entrada = el('div', { class: 'grupo-botoes dias' }, DIAS_SEMANA.map((dia) => el('label', {},
+        el('input', { type: 'checkbox', name: c.nome, value: dia, 'data-grupo': '1' }), el('span', {}, dia))));
       break;
     case 'marcas':
       // caixas independentes (marca uma, várias ou nenhuma); cada uma grava "Sim"/"Não" no próprio nome
@@ -1151,7 +1151,7 @@ const CAD_UI = {
       { nome: 'profissional_id', rotulo: 'Profissional', tipo: 'lista', ref: 'equipe', filtro: true, ordenar: true,
         opcoes: (l) => opcoesCad('equipe', l.profissional_id, (e) => FUNCOES_ATENDIMENTO.includes(e.funcao)) },
       { nome: 'dia_semana', rotulo: 'Dias da semana', tipo: 'dias', filtro: true, multi: true, ordenar: true,
-        ajuda: 'Toque em um ou mais dias (D = domingo … S = sábado).' },
+        ajuda: 'Toque em um ou mais dias.' },
       { nome: 'frequencia', rotulo: 'Repetir', tipo: 'lista', semEscolha: true, filtro: true,
         opcoes: ['Semanal', 'Quinzenal', 'A cada 3 semanas', 'A cada 4 semanas'],
         ajuda: 'Quinzenal e as outras contam as semanas a partir de "A partir de".' },
