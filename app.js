@@ -697,7 +697,6 @@ function desenharEnvios() {
 // ---------------------------------------------------------------- formulários (moldes)
 
 const LISTAS = {
-  tipoHidrico: ['Água', 'Suco', 'Leite', 'Sopa/Alimento líquido', 'Soro/Hidratação EV', 'Dieta enteral', 'Urina', 'Vômito', 'Drenagem', 'Outro'],
   corFezes: ['Marrom', 'Amarelada', 'Esverdeada', 'Escura/Preta', 'Clara/Esbranquiçada', 'Com sangue'],
   funcao: ['Técnico(a) de enfermagem', 'Enfermeiro(a)', 'Cuidador(a)', 'Familiar', 'Médico(a)', 'Terapeuta'],
 };
@@ -705,6 +704,7 @@ const LISTAS = {
 /** Um campo de formulário a partir de uma descrição curta. */
 function campo(c) {
   const id = 'f-' + c.nome;
+  if (c.tipo === 'fixo') return el('input', { type: 'hidden', name: c.nome, value: c.valor });   // valor que o formulário já sabe
   let entrada;
   switch (c.tipo) {
     case 'numero':
@@ -712,11 +712,13 @@ function campo(c) {
       break;
     case 'lista':
       entrada = el('select', { id, name: c.nome }, el('option', { value: '' }, 'Escolha…'),
-        c.opcoes.map((o) => (typeof o === 'string' ? el('option', { value: o }, o) : el('option', { value: o.valor }, o.texto))));
+        (typeof c.opcoes === 'function' ? c.opcoes() : c.opcoes).map((o) => (typeof o === 'string' ? el('option', { value: o }, o) : el('option', { value: o.valor }, o.texto))));
       break;
     case 'botoes':
-      entrada = el('div', { class: 'grupo-botoes' + (c.opcoes.length > 4 ? ' muitos' : '') },
-        c.opcoes.map((o) => el('label', {}, el('input', { type: 'radio', name: c.nome, value: o }), el('span', {}, o))));
+      // com descricoes: um botão por linha, o número e ao lado o que ele quer dizer
+      entrada = el('div', { class: 'grupo-botoes' + (c.descricoes ? ' vertical' : c.opcoes.length > 4 ? ' muitos' : '') },
+        c.opcoes.map((o, i) => el('label', {}, el('input', { type: 'radio', name: c.nome, value: o }),
+          c.descricoes ? el('span', {}, el('strong', {}, o), el('span', {}, c.descricoes[i])) : el('span', {}, o))));
       break;
     case 'area':
       entrada = el('textarea', { id, name: c.nome, rows: 2, maxlength: 500 });
@@ -844,6 +846,38 @@ const RODAPE_REGISTRO = [
   { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
 ];
 
+/** Tipos de hídrico do sentido (Cadastros → Auxiliares); na correção, o tipo antigo entra mesmo se desativado. */
+const tiposHidrico = (sentido) => (atual) => {
+  const nomes = ((estado && estado.tipos_hidrico) || []).filter((t) => t.sentido === sentido).map((t) => t.nome);
+  return atual && !nomes.includes(atual) ? [...nomes, atual] : nomes;
+};
+
+const formHidrico = (sentido, titulo, icone) => ({ titulo, icone, acao: 'registrar_hidrico',
+  conferir: (d) => (!d.tipo ? 'Escolha o tipo.'
+    : (vazio(d.volume_ml) || !(num(d.volume_ml) > 0 && num(d.volume_ml) <= 5000)) ? 'Volume: informe em ml (1 a 5000).' : ''),
+  descrever: (d) => `Hídrico: ${d.sentido} ${d.volume_ml} ml (${d.tipo})`,
+  campos: [
+    { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'paciente' },
+    { nome: 'sentido', tipo: 'fixo', valor: sentido },
+    { nome: 'tipo', rotulo: sentido === 'Entrada' ? 'O que entrou' : 'O que saiu', tipo: 'lista', opcoes: tiposHidrico(sentido),
+      ajuda: 'Falta um tipo? O admin cadastra em Cadastros → Auxiliares → Tipos de hídrico.' },
+    { nome: 'volume_ml', rotulo: 'Volume', tipo: 'numero', unidade: 'ml' },
+    ...RODAPE_REGISTRO,
+  ] });
+
+const BRISTOL = [
+  'Caroços duros e separados, difíceis de evacuar',
+  'Formato de salsicha, mas encaroçada',
+  'Salsicha com rachaduras na superfície',
+  'Salsicha ou cobra, lisa e macia (normal)',
+  'Pedaços macios com bordas definidas',
+  'Pedaços moles, bordas irregulares (pastosa)',
+  'Aquosa, sem pedaços sólidos (líquida)',
+];
+
+/** "150" → "150 g"; registro antigo em texto fica como está. */
+const gramas = (q) => (/^\d+$/.test(String(q)) ? `${q} g` : String(q || ''));
+
 const FORMULARIOS = {
   sinais: { titulo: 'Sinais vitais', icone: '❤️', acao: 'registrar_sinais', conferir: conferirSinais, descrever: descreverSinais, campos: [
     { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'paciente' },
@@ -857,25 +891,17 @@ const FORMULARIOS = {
     { nome: 'dor', rotulo: 'Dor (0 a 10)', tipo: 'botoes', opcoes: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'] },
     ...RODAPE_REGISTRO,
   ] },
-  hidrico: { titulo: 'Balanço hídrico', icone: '💧', acao: 'registrar_hidrico',
-    conferir: (d) => (!d.sentido ? 'Marque Entrada ou Saída.' : !d.tipo ? 'Escolha o tipo.'
-      : (vazio(d.volume_ml) || !(num(d.volume_ml) > 0 && num(d.volume_ml) <= 5000)) ? 'Volume: informe em ml (1 a 5000).' : ''),
-    descrever: (d) => `Hídrico: ${d.sentido} ${d.volume_ml} ml (${d.tipo})`,
-    campos: [
-    { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'paciente' },
-    { nome: 'sentido', rotulo: 'Entrada ou saída', tipo: 'botoes', opcoes: ['Entrada', 'Saída'] },
-    { nome: 'tipo', rotulo: 'Tipo', tipo: 'lista', opcoes: LISTAS.tipoHidrico, meia: true },
-    { nome: 'volume_ml', rotulo: 'Volume', tipo: 'numero', unidade: 'ml', meia: true },
-    ...RODAPE_REGISTRO,
-  ] },
+  entrada: formHidrico('Entrada', 'Entrada hídrica', '🥤'),
+  saida: formHidrico('Saída', 'Saída hídrica', '🚻'),
   evacuacao: { titulo: 'Evacuação', icone: '🚽', acao: 'registrar_evacuacao',
-    conferir: (d) => (!d.bristol ? 'Marque a escala de Bristol (1 a 7).' : !d.quantidade ? 'Marque a quantidade.' : ''),
-    descrever: (d) => `Evacuação: Bristol ${d.bristol} · ${d.quantidade}` + (d.cor ? ` · ${d.cor}` : ''),
+    conferir: (d) => (!d.bristol ? 'Marque a escala de Bristol (1 a 7).'
+      : (vazio(d.quantidade) || !(num(d.quantidade) > 0 && num(d.quantidade) <= 2000)) ? 'Quantidade: informe em gramas (1 a 2000).' : ''),
+    descrever: (d) => `Evacuação: Bristol ${d.bristol} · ${gramas(d.quantidade)}` + (d.cor ? ` · ${d.cor}` : ''),
     campos: [
     { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'paciente' },
-    { nome: 'bristol', rotulo: 'Escala de Bristol', tipo: 'botoes', opcoes: ['1', '2', '3', '4', '5', '6', '7'],
-      ajuda: '1 = bolinhas duras · 4 = normal · 7 = líquida' },
-    { nome: 'quantidade', rotulo: 'Quantidade', tipo: 'botoes', opcoes: ['Pequena', 'Média', 'Grande'] },
+    { nome: 'bristol', rotulo: 'Escala de Bristol', tipo: 'botoes', opcoes: ['1', '2', '3', '4', '5', '6', '7'], descricoes: BRISTOL },
+    { nome: 'quantidade', rotulo: 'Quantidade aproximada', tipo: 'numero', unidade: 'g', passo: '1', min: 1, max: 2000,
+      ajuda: 'Estimativa no olho: 50 g, 100 g, 200 g…' },
     { nome: 'cor', rotulo: 'Cor', tipo: 'lista', opcoes: LISTAS.corFezes },
     ...RODAPE_REGISTRO,
   ] },
@@ -895,7 +921,7 @@ function menuDeBotoes(tela, titulo, chaves, nota) {
 
 function desenharRegistrar() {
   if (!estado) return;
-  menuDeBotoes('tela-registrar', 'Registrar', ['sinais', 'hidrico', 'evacuacao'],
+  menuDeBotoes('tela-registrar', 'Registrar', ['sinais', 'entrada', 'saida', 'evacuacao'],
     estado.pode_registrar ? null : 'Seu perfil só pode ver.');
 }
 
@@ -1064,6 +1090,16 @@ const CAD_UI = {
     'Em que o medicamento vem e é administrado: o “sachê” de “600 mg por sachê” (comprimido, ml, gota…). Também aparece na dose da prescrição.'),
   forma_farmaceutica: listaSimples('Formas', 'forma', '💠', 'Forma do medicamento: comprimido, gotas, granulado…'),
   via_administracao: listaSimples('Vias', 'via', '💧', 'Por onde o medicamento entra: oral, ocular, nasal… Aparece na prescrição.'),
+  tipo_hidrico: {
+    titulo: 'Tipos de hídrico', singular: 'tipo de hídrico', icone: '🥤', auxiliar: true,
+    nota: 'O que aparece em "O que entrou" (Entrada hídrica) e "O que saiu" (Saída hídrica). '
+      + 'O mesmo nome pode existir nos dois (ex.: Outro).',
+    cartao: (l) => `${l.nome} · ${String(l.sentido || '').toLowerCase()}`,
+    campos: [
+      { nome: 'sentido', rotulo: 'Entrada ou saída', tipo: 'botoes', opcoes: ['Entrada', 'Saída'] },
+      { nome: 'nome', rotulo: 'Nome', ordenar: true },
+    ],
+  },
 };
 
 /** Texto que a pessoa vê de um campo (nome no lugar do id). */
@@ -1413,7 +1449,7 @@ function linhaHist(i) {
     titulo = `${i.valores.sentido}: ${i.valores.volume_ml} ml · ${i.valores.tipo}`;
   } else {
     icone = '🚽';
-    titulo = `Bristol ${i.valores.bristol} · ${i.valores.quantidade}` + (i.valores.cor ? ` · ${i.valores.cor}` : '');
+    titulo = `Bristol ${i.valores.bristol} · ${gramas(i.valores.quantidade)}` + (i.valores.cor ? ` · ${i.valores.cor}` : '');
   }
   const corrigindo = fila().some((f) => f.acao === 'corrigir' && f.dados.id === i.id);
   const pode = i.pode_corrigir && estado.pode_registrar && !corrigindo;
@@ -1446,7 +1482,9 @@ function specCorrecaoDose(i) {
 }
 
 function abrirCorrecao(i) {
-  const base = i.registro === 'dose' ? specCorrecaoDose(i) : FORMULARIOS[i.registro];
+  const base = i.registro === 'dose' ? specCorrecaoDose(i)
+    : i.registro === 'hidrico' ? FORMULARIOS[i.valores.sentido === 'Saída' ? 'saida' : 'entrada']
+    : FORMULARIOS[i.registro];
   const original = { ...i.valores, responsavel_id: i.responsavel_id, data_hora: i.data_hora, observacao: i.observacao };
   const spec = {
     titulo: 'Corrigir: ' + base.titulo,
@@ -1454,7 +1492,8 @@ function abrirCorrecao(i) {
     nota: `Lançado por ${i.registrado_por} em ${i.registrado_em}`
       + (i.editado_por && i.editado_por !== i.registrado_por ? ` · última edição: ${i.editado_por}` : '')
       + '. Nada é apagado: a linha é corrigida e fica guardado quem corrigiu.',
-    campos: base.campos.filter((c) => c.tipo !== 'paciente'),
+    campos: base.campos.filter((c) => c.tipo !== 'paciente')
+      .map((c) => (typeof c.opcoes === 'function' ? { ...c, opcoes: c.opcoes(original[c.nome]) } : c)),
     salvar: (form, erro, voltar) => {
       const d = dadosDoForm(form);
       const mesmaHora = d.data_hora === i.data_hora;

@@ -272,6 +272,11 @@ select, textarea {
 .grupo-botoes { display: flex; flex-wrap: wrap; gap: 8px; }
 .grupo-botoes label { position: relative; margin: 0; font-weight: 600; flex: 1 1 0; }
 .grupo-botoes.muitos label { flex: 0 0 calc(16.66% - 7px); }
+/* um por linha: número à esquerda, descrição ao lado (escala de Bristol) */
+.grupo-botoes.vertical { flex-direction: column; }
+.grupo-botoes.vertical > label > span { display: flex; align-items: center; gap: 12px; text-align: left; padding: 10px 12px; font-weight: 400; }
+.grupo-botoes.vertical > label > span strong { flex: 0 0 2rem; font-size: 1.3rem; text-align: center; }
+.grupo-botoes.vertical > label > span > span { display: inline; border: 0; padding: 0; text-align: left; }
 .grupo-botoes input { position: absolute; inset: 0; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
 .grupo-botoes span {
   display: block; text-align: center; padding: 12px 6px;

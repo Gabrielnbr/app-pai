@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.12.0';
+const VERSAO = '0.13.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -43,7 +43,7 @@ const DESTAQUES_SINAIS = {      // T5: valores que aparecem em destaque no hist�
 // A aba administracao é sempre lida da planilha.
 const ABAS_EM_CACHE = ['acesso', 'paciente', 'equipe', 'medicamento', 'prescricao', 'prescricao_horario', 'escala',
   'especialidade', 'agenda_recorrente', 'unidade_concentracao', 'unidade_apresentacao', 'forma_farmaceutica',
-  'via_administracao'];
+  'via_administracao', 'tipo_hidrico'];
 const CACHE_MIN = 30;
 let MEMO_ = {};       // tabelas já lidas nesta execução
 let PLANILHA_ = null;
@@ -94,6 +94,7 @@ const ACOES_ = {
       gerarDosesDoDia_(u);
       cache.put('doses_geradas', chaveHoje, 6 * 3600);
     }
+    garantirListas_();
     return montarHoje_(u);
   },
   registrar_dose: registrarDose_,
@@ -285,6 +286,8 @@ function montarHoje_(u) {
       .filter(function (e) { return ativo_(e.ativo) && FUNCOES_FORA_DA_DOSE.indexOf(e.funcao) < 0; })
       .map(function (e) { return { id: e.id, nome: e.nome }; }),
     esporadicas: esporadicas,
+    tipos_hidrico: tabela_('tipo_hidrico').linhas.filter(function (t) { return ativo_(t.ativo); })
+      .map(function (t) { return { sentido: t.sentido, nome: t.nome }; }),
   };
 }
 
@@ -404,9 +407,6 @@ const FAIXAS_SINAIS = {
 };
 const LISTAS_REGISTRO = {
   sentido: ['Entrada', 'Saída'],
-  tipo_hidrico: ['Água', 'Suco', 'Leite', 'Sopa/Alimento líquido', 'Soro/Hidratação EV', 'Dieta enteral', 'Urina', 'Vômito',
-    'Drenagem', 'Outro'],
-  quantidade: ['Pequena', 'Média', 'Grande'],
   cor: ['Marrom', 'Amarelada', 'Esverdeada', 'Escura/Preta', 'Clara/Esbranquiçada', 'Com sangue'],
 };
 
@@ -442,21 +442,31 @@ const CONFERIR_VALORES_ = {
     }
     return { valores: valores };
   },
-  hidrico: function (dados) {
+  // antigo: a linha que está sendo corrigida (tipo desativado depois continua valendo se não mudou)
+  hidrico: function (dados, antigo) {
     if (LISTAS_REGISTRO.sentido.indexOf(dados.sentido) < 0) return { erro: 'Marque Entrada ou Saída.' };
-    if (LISTAS_REGISTRO.tipo_hidrico.indexOf(dados.tipo) < 0) return { erro: 'Escolha o tipo.' };
+    garantirListas_();
+    const tipo = String(dados.tipo || '').trim();
+    const naLista = tabela_('tipo_hidrico').linhas.some(function (t) {
+      return ativo_(t.ativo) && t.sentido === dados.sentido && t.nome === tipo;
+    });
+    const igualAntes = !!antigo && antigo.tipo === tipo && antigo.sentido === dados.sentido;
+    if (!tipo || !(naLista || igualAntes)) return { erro: 'Escolha o tipo de ' + dados.sentido.toLowerCase() + '.' };
     const volume = numero_(dados.volume_ml);
     if (volume === null || isNaN(volume) || volume <= 0 || volume > 5000) return { erro: 'Volume: informe em ml (1 a 5000).' };
-    return { valores: { sentido: dados.sentido, tipo: dados.tipo, volume_ml: Math.round(volume) } };
+    return { valores: { sentido: dados.sentido, tipo: tipo, volume_ml: Math.round(volume) } };
   },
   evacuacao: function (dados) {
     const bristol = numero_(dados.bristol);
     if (bristol === null || isNaN(bristol) || bristol < 1 || bristol > 7 || bristol % 1) {
       return { erro: 'Marque a escala de Bristol (1 a 7).' };
     }
-    if (LISTAS_REGISTRO.quantidade.indexOf(dados.quantidade) < 0) return { erro: 'Marque a quantidade.' };
+    const gramas = numero_(dados.quantidade);   // estimada no olho, em gramas
+    if (gramas === null || isNaN(gramas) || gramas <= 0 || gramas > 2000) {
+      return { erro: 'Quantidade: informe em gramas (1 a 2000).' };
+    }
     if (dados.cor && LISTAS_REGISTRO.cor.indexOf(dados.cor) < 0) return { erro: 'Cor inválida.' };
-    return { valores: { bristol: bristol, quantidade: dados.quantidade, cor: dados.cor || '' } };
+    return { valores: { bristol: bristol, quantidade: Math.round(gramas), cor: dados.cor || '' } };
   },
 };
 
@@ -680,7 +690,7 @@ function corrigir_(u, dados) {
     if (situacoes.indexOf(dados.status) < 0) return { ok: false, erro: 'Situação inválida.' };
     valores = { status: dados.status };
   } else {
-    const c = CONFERIR_VALORES_[dados.registro](dados);
+    const c = CONFERIR_VALORES_[dados.registro](dados, l);
     if (c.erro) return { ok: false, erro: c.erro };
     valores = c.valores;
   }
@@ -944,6 +954,9 @@ const CADASTROS_ = {
   unidade_apresentacao: { prefixo: 'UAP', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
   forma_farmaceutica: { prefixo: 'FRM', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
   via_administracao: { prefixo: 'VIA', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
+  // tipo do balanço hídrico: o registro guarda sentido + nome; o mesmo nome pode existir na entrada e na saída
+  tipo_hidrico: { prefixo: 'THI', unico: 'nome', unicoCom: 'sentido', porNome: true,
+    campos: { sentido: 'lista:sentido_hidrico!', nome: 'texto!' } },
   equipe: { prefixo: 'EQP', unico: 'nome',
     campos: { nome: 'texto!', funcao: 'lista:funcao!', especialidade_id: 'id:especialidade', email: 'email' } },
   medicamento: { prefixo: 'MED', campos: { nome: 'texto!', principio_ativo: 'texto', concentracao_valor: 'numero',
@@ -962,6 +975,7 @@ const CADASTROS_ = {
 const LISTAS_CAD_ = {
   funcao: FUNCOES_PLANTAO.concat(['Familiar'], FUNCOES_ATENDIMENTO),
   tipo_prescricao: ['Regular', 'Esporádica'],
+  sentido_hidrico: ['Entrada', 'Saída'],
   dia_semana: DIAS_SEMANA,
   frequencia: ['Semanal', 'Quinzenal'],
   local: LOCAIS,
@@ -973,7 +987,7 @@ const ROTULOS_CAD_ = {
   concentracao_unidade: 'Unidade de concentração', por_quantidade: 'Por', por_unidade: 'Unidade de apresentação', forma: 'Forma',
   paciente_id: 'Paciente', medicamento_id: 'Medicamento', tipo: 'Tipo', dose: 'Dose', unidade: 'Unidade', via: 'Via',
   posologia: 'Orientação', horarios: 'Horários', data_inicio: 'Início', data_fim: 'Fim', profissional_id: 'Profissional',
-  dia_semana: 'Dia da semana', frequencia: 'Frequência', local: 'Local', hora_inicio: 'Início', hora_fim: 'Fim',
+  dia_semana: 'Dia da semana', frequencia: 'Frequência', sentido: 'Entrada ou saída', local: 'Local', hora_inicio: 'Início', hora_fim: 'Fim',
 };
 
 /** Quem usa quem: não deixa desativar o que ainda é usado por um cadastro ativo. */
@@ -1178,7 +1192,8 @@ function cadastroSalvar_(u, dados) {
   if (def.unico) {
     const igual = function (a) { return String(a || '').trim().toLowerCase(); };
     const repetido = t.linhas.some(function (l) {
-      return ativo_(l.ativo) && (!antigo || l.id !== antigo.id) && igual(l[def.unico]) === igual(v[def.unico]);
+      return ativo_(l.ativo) && (!antigo || l.id !== antigo.id) && igual(l[def.unico]) === igual(v[def.unico])
+        && (!def.unicoCom || igual(l[def.unicoCom]) === igual(v[def.unicoCom]));
     });
     if (repetido) return { ok: false, erro: 'Já existe um cadastro ativo com esse nome.' };
   }
@@ -1257,7 +1272,8 @@ function cadastroAtivo_(u, dados) {
       if (!ref || !ativo_(ref.ativo)) return { ok: false, erro: ROTULOS_CAD_[k] + ' (' + l[k] + ') está desativado: reative antes.' };
     }
     if (def.unico && t.linhas.some(function (x) {
-      return ativo_(x.ativo) && x.id !== l.id && String(x[def.unico]).trim().toLowerCase() === String(l[def.unico]).trim().toLowerCase();
+      const igual = function (k) { return String(x[k]).trim().toLowerCase() === String(l[k]).trim().toLowerCase(); };
+      return ativo_(x.ativo) && x.id !== l.id && igual(def.unico) && (!def.unicoCom || igual(def.unicoCom));
     })) return { ok: false, erro: 'Já existe um cadastro ativo com esse nome.' };
   }
   const acessoDela = nome === 'equipe' ? lerAcesso_().linhas.filter(function (a) { return a.equipe_id === l.id; })[0] : null;
@@ -1374,6 +1390,7 @@ const ABAS_AUTOMATICAS_ = {
   unidade_apresentacao: ['id', 'nome', 'ativo'],
   forma_farmaceutica: ['id', 'nome', 'ativo'],
   via_administracao: ['id', 'nome', 'ativo'],
+  tipo_hidrico: ['id', 'sentido', 'nome', 'ativo'],
 };
 
 /** Valores com que a aba nasce (os que eram fixos no app até a 0.7). Depois, o admin acrescenta pela tela Cadastros. */
@@ -1384,15 +1401,19 @@ const SEMENTES_ = {
     'Inalatório', 'Outro'],
   via_administracao: ['Oral', 'Sublingual', 'Ocular', 'Nasal', 'Otológica', 'Tópica', 'Inalatória', 'Subcutânea',
     'Intramuscular', 'Endovenosa', 'Sonda', 'Retal', 'Outra'],
+  // os que eram fixos até a 0.12, separados por sentido
+  tipo_hidrico: ['Água', 'Suco', 'Leite', 'Sopa/Alimento líquido', 'Soro/Hidratação EV', 'Dieta enteral', 'Outro']
+    .map(function (n) { return { sentido: 'Entrada', nome: n }; })
+    .concat(['Urina', 'Vômito', 'Drenagem', 'Outro'].map(function (n) { return { sentido: 'Saída', nome: n }; })),
 };
 
 /** Cria as abas de listas que faltarem (confere a cada 6 h; a marca fica no cache). */
 function garantirListas_() {
   const cache = CacheService.getScriptCache();
-  if (cache.get('estrutura_0.10')) return;
+  if (cache.get('estrutura_0.13')) return;
   Object.keys(SEMENTES_).forEach(function (nome) { abaAutomatica_(nome); });
   COLUNAS_NOVAS_.forEach(function (c) { garantirColuna_(c[0], c[1], c[2]); });
-  cache.put('estrutura_0.10', '1', 6 * 3600);
+  cache.put('estrutura_0.13', '1', 6 * 3600);
 }
 
 /** Colunas que entraram depois em abas que já existiam: [aba, coluna nova, coluna de onde vem o valor inicial]. */
@@ -1443,7 +1464,8 @@ function abaAutomatica_(nome) {
     const prefixo = CADASTROS_[nome].prefixo;
     aba.getRange(2, 1, SEMENTES_[nome].length, cab.length).setValues(SEMENTES_[nome].map(function (valor, i) {
       const id = prefixo + '-' + ('00' + (i + 1)).slice(-3);
-      return cab.map(function (c) { return c === 'id' ? id : c === 'nome' ? textoLivre_(valor) : c === 'ativo' ? true : ''; });
+      const obj = typeof valor === 'string' ? { nome: valor } : valor;   // semente: só o nome, ou { coluna: valor }
+      return cab.map(function (c) { return c === 'id' ? id : c === 'ativo' ? true : obj[c] !== undefined ? textoLivre_(obj[c]) : ''; });
     }));
     esquecerAba_(nome);
   }
