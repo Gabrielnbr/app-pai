@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.8.1';
+const VERSAO = '0.9.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const COLUNAS_ACESSO_EXTRAS = ['email', 'data_nascimento'];   // para refazer a senha sozinho; criadas pelo menu se faltarem
@@ -482,14 +482,23 @@ function semPermissao_(u) {
   return PODE_REGISTRAR.indexOf(u.perfil) < 0 ? { ok: false, erro: 'Seu perfil só pode ver, não registrar.' } : null;
 }
 
-/** "Losartana 50 mg" (comprimido/cápsula) · "Simeticona 75 mg/ml" · "Enoxaparina 40 mg/0,4 ml". */
-function nomeRemedio_(m) {
-  if (!m) return '';
+/** Princípio ativo com a concentração: "carmelose sódica 5 mg/ml" · "Losartana 50 mg" (comprimido/cápsula) · "40 mg/0,4 ml". */
+function principioRemedio_(m) {
+  return (m.principio_ativo || m.nome) + concentracaoRemedio_(m);
+}
+function concentracaoRemedio_(m) {
   let conc = m.concentracao_valor ? ' ' + m.concentracao_valor + ' ' + m.concentracao_unidade : '';
   if (conc && m.por_unidade && UNIDADES_POR_PECA_.indexOf(m.por_unidade) < 0) {
     conc += '/' + (m.por_quantidade && String(m.por_quantidade) !== '1' ? m.por_quantidade + ' ' : '') + m.por_unidade;
   }
-  return m.nome + conc;
+  return conc;
+}
+
+/** "Acu Fresh (carmelose sódica 5 mg/ml)"; quando o nome é o próprio princípio ativo, só "Simeticona 75 mg/ml". */
+function nomeRemedio_(m) {
+  if (!m) return '';
+  const igual = String(m.principio_ativo || m.nome).toLowerCase() === String(m.nome).toLowerCase();
+  return igual ? m.nome + concentracaoRemedio_(m) : m.nome + ' (' + principioRemedio_(m) + ')';
 }
 const UNIDADES_POR_PECA_ = ['comprimido', 'cápsula'];   // "50 mg" já diz "por comprimido"
 
@@ -905,7 +914,7 @@ const CADASTROS_ = {
   forma_farmaceutica: { prefixo: 'FRM', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
   equipe: { prefixo: 'EQP', unico: 'nome',
     campos: { nome: 'texto!', funcao: 'lista:funcao!', especialidade_id: 'id:especialidade', email: 'email' } },
-  medicamento: { prefixo: 'MED', campos: { nome: 'texto!', concentracao_valor: 'numero',
+  medicamento: { prefixo: 'MED', campos: { nome: 'texto!', principio_ativo: 'texto', concentracao_valor: 'numero',
     concentracao_unidade: 'nome:unidade_concentracao', por_quantidade: 'numero', por_unidade: 'nome:unidade_apresentacao',
     forma: 'nome:forma_farmaceutica', observacao: 'texto' } },
   prescricao: { prefixo: 'PRE', campos: { paciente_id: 'id:paciente!', medicamento_id: 'id:medicamento!',
@@ -928,7 +937,7 @@ const LISTAS_CAD_ = {
 
 const ROTULOS_CAD_ = {
   nome: 'Nome', data_nascimento: 'Data de nascimento', observacao: 'Observação', funcao: 'Função',
-  especialidade_id: 'Especialidade', email: 'E-mail', concentracao_valor: 'Concentração',
+  especialidade_id: 'Especialidade', email: 'E-mail', principio_ativo: 'Princípio ativo', concentracao_valor: 'Concentração',
   concentracao_unidade: 'Unidade de concentração', por_quantidade: 'Por', por_unidade: 'Unidade de apresentação', forma: 'Forma',
   paciente_id: 'Paciente', medicamento_id: 'Remédio', tipo: 'Tipo', dose: 'Dose', unidade: 'Unidade', via: 'Via',
   posologia: 'Orientação', horarios: 'Horários', data_inicio: 'Início', data_fim: 'Fim', profissional_id: 'Profissional',
@@ -1054,6 +1063,7 @@ function conferirCadastro_(nome, campos, antigo) {
     if (FUNCOES_ATENDIMENTO.indexOf(v.funcao) >= 0 && !v.especialidade_id) return { erro: 'Médico(a) e terapeuta: escolha a especialidade.' };
     if (FUNCOES_ATENDIMENTO.indexOf(v.funcao) < 0) v.especialidade_id = '';
   }
+  if (nome === 'medicamento' && !v.principio_ativo) v.principio_ativo = v.nome;   // vazio = o nome já é o princípio ativo
   if (nome === 'medicamento' && v.concentracao_valor && !v.concentracao_unidade) return { erro: 'Escolha a unidade de concentração.' };
   if (nome === 'prescricao') {
     if (v.tipo === 'Regular' && !v.horarios) return { erro: 'Prescrição regular: informe os horários (ex.: 08:00, 20:00).' };
@@ -1233,9 +1243,35 @@ const SEMENTES_ = {
 /** Cria as abas de listas que faltarem (confere a cada 6 h; a marca fica no cache). */
 function garantirListas_() {
   const cache = CacheService.getScriptCache();
-  if (cache.get('listas_ok')) return;
+  if (cache.get('estrutura_0.9')) return;
   Object.keys(SEMENTES_).forEach(function (nome) { abaAutomatica_(nome); });
-  cache.put('listas_ok', '1', 6 * 3600);
+  COLUNAS_NOVAS_.forEach(function (c) { garantirColuna_(c[0], c[1], c[2]); });
+  cache.put('estrutura_0.9', '1', 6 * 3600);
+}
+
+/** Colunas que entraram depois em abas que já existiam: [aba, coluna nova, coluna de onde vem o valor inicial]. */
+const COLUNAS_NOVAS_ = [['medicamento', 'principio_ativo', 'nome']];
+
+/** Acrescenta a coluna no fim do cabeçalho, se faltar, e preenche as linhas que já existem com o valor da outra coluna. */
+function garantirColuna_(nome, coluna, copiarDe) {
+  const t = tabela_(nome);
+  if (t.cab.indexOf(coluna) >= 0) return;
+  let j = t.cab.length;
+  while (j > 0 && !t.cab[j - 1]) j--;
+  j += 1;
+  const aba = t.aba;
+  aba.getRange(1, j).setValue(coluna);
+  const ultima = t.linhas.reduce(function (m, l) { return Math.max(m, l._linha); }, 1);
+  if (ultima > 1) {
+    const porLinha = {};
+    t.linhas.forEach(function (l) { porLinha[l._linha] = l[copiarDe] || ''; });
+    const col = [];
+    for (let i = 2; i <= ultima; i++) col.push([porLinha[i] ? textoLivre_(porLinha[i]) : '']);
+    aba.getRange(2, j, col.length, 1).setValues(col);
+  }
+  delete MEMO_[nome];
+  if (ABAS_EM_CACHE.indexOf(nome) >= 0) esquecerAba_(nome);
+  logCadastro_('sistema', nome, coluna, 'Coluna nova', 'Preenchida com ' + copiarDe + ' nas ' + t.linhas.length + ' linhas');
 }
 
 /** { aba, cab } da aba automática, criando o que faltar. */

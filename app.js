@@ -861,13 +861,21 @@ const DIAS_SEMANA = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta'
 let cad = { dados: null, quando: 0, aba: 'medicamento', busca: '', situacao: 'Ativos', filtros: {}, ordem: {}, desc: {} };
 let pedidoCad = 0;
 
-/** "Losartana 50 mg" (comprimido/cápsula) · "Simeticona 75 mg/ml" · "Enoxaparina 40 mg/0,4 ml" — igual ao servidor. */
-function textoRemedio(m) {
+/** Princípio ativo com a concentração: "carmelose sódica 5 mg/ml" · "Losartana 50 mg" — igual ao servidor. */
+function textoPrincipio(m) {
+  return (m.principio_ativo || m.nome) + textoConcentracao(m);
+}
+function textoConcentracao(m) {
   let conc = m.concentracao_valor ? ` ${m.concentracao_valor} ${m.concentracao_unidade}` : '';
   if (conc && m.por_unidade && !['comprimido', 'cápsula'].includes(m.por_unidade)) {
     conc += '/' + (m.por_quantidade && String(m.por_quantidade) !== '1' ? m.por_quantidade + ' ' : '') + m.por_unidade;
   }
-  return m.nome + conc;
+  return conc;
+}
+/** "Acu Fresh (carmelose sódica 5 mg/ml)"; se o nome é o próprio princípio ativo, só "Simeticona 75 mg/ml". */
+function textoRemedio(m) {
+  const igual = String(m.principio_ativo || m.nome).toLowerCase() === String(m.nome).toLowerCase();
+  return igual ? m.nome + textoConcentracao(m) : `${m.nome} (${textoPrincipio(m)})`;
 }
 function nomeCad(tabela, id) {
   const l = ((cad.dados && cad.dados[tabela]) || []).find((x) => x.id === id);
@@ -901,14 +909,16 @@ const listaSimples = (titulo, singular, icone, nota) => ({
 
 const CAD_UI = {
   medicamento: {
-    titulo: 'Remédios', singular: 'remédio', icone: '💊', cartao: textoRemedio,
+    titulo: 'Remédios', singular: 'remédio', icone: '💊', cartao: (l) => l.nome,
     campos: [
-      { nome: 'nome', rotulo: 'Nome', exemplo: 'Ex.: Losartana', ordenar: true },
-      { nome: 'concentracao_valor', rotulo: 'Concentração', tipo: 'numero', meia: true, exemplo: '50', ordenar: true },
-      { nome: 'concentracao_unidade', rotulo: 'Unidade de concentração', tipo: 'lista', meia: true, filtro: true,
+      { nome: 'nome', rotulo: 'Nome', exemplo: 'Ex.: Acu Fresh', ordenar: true },
+      { nome: 'principio_ativo', rotulo: 'Princípio ativo', exemplo: 'Ex.: carmelose sódica', ordenar: true, mostrar: textoPrincipio,
+        ajuda: 'O que é medido na concentração abaixo. Se o nome já é o princípio ativo, pode deixar vazio.' },
+      { nome: 'concentracao_valor', rotulo: 'Concentração', tipo: 'numero', meia: true, exemplo: '5', ordenar: true, noCartao: true },
+      { nome: 'concentracao_unidade', rotulo: 'Unidade de concentração', tipo: 'lista', meia: true, filtro: true, noCartao: true,
         opcoes: (l) => nomesLista(['unidade_concentracao'], l.concentracao_unidade) },
-      { nome: 'por_quantidade', rotulo: 'Por', tipo: 'numero', valor: '1', meia: true },
-      { nome: 'por_unidade', rotulo: 'Unidade de apresentação', tipo: 'lista', meia: true, filtro: true,
+      { nome: 'por_quantidade', rotulo: 'Por', tipo: 'numero', valor: '1', meia: true, noCartao: true },
+      { nome: 'por_unidade', rotulo: 'Unidade de apresentação', tipo: 'lista', meia: true, filtro: true, noCartao: true,
         opcoes: (l) => nomesLista(['unidade_apresentacao'], l.por_unidade) },
       { nome: 'forma', rotulo: 'Forma', tipo: 'lista', filtro: true, ordenar: true,
         opcoes: (l) => nomesLista(['forma_farmaceutica'], l.forma),
@@ -986,6 +996,7 @@ const CAD_UI = {
 
 /** Texto que a pessoa vê de um campo (nome no lugar do id). */
 function mostraCampo(c, l) {
+  if (c.mostrar) return c.mostrar(l);
   const v = l[c.nome];
   if (v === undefined || v === null || v === '') return '';
   return c.ref ? nomeCad(c.ref, v) : String(v);
@@ -1118,7 +1129,7 @@ function cartaoCad(ui, l) {
     el('div', { class: 'cad-cartao-topo' },
       el('strong', {}, titulo),
       el('span', { class: 'cad-id' }, l.id + (l.ativo ? '' : ' · inativo'))),
-    el('dl', {}, ui.campos.map((c) => {
+    el('dl', {}, ui.campos.filter((c) => !c.noCartao).map((c) => {
       const v = mostraCampo(c, l);
       const repete = v === titulo || (c.nome === 'nome' && titulo.startsWith(v));   // sem repetir o título
       return v && !repete ? [el('dt', {}, c.rotulo), el('dd', {}, v)] : null;
