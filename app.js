@@ -245,6 +245,23 @@ window.addEventListener('hashchange', () => {
 let camadaAberta = null;
 
 /** Abre a camada; devolve a função que o app usa para fechá-la (Voltar, Salvar), que também desfaz o passo. */
+/**
+ * Pergunta sim/não numa janela do app (no lugar do confirm() do navegador, que não dá para colorir).
+ * Devolve uma promessa: true = sim. Esc, o "voltar" do aparelho ou o botão vermelho = não.
+ */
+function perguntar({ titulo, texto, sim = 'Confirmar', nao = 'Cancelar' }) {
+  const dlg = $('dlg-pergunta');
+  $('pergunta-titulo').textContent = titulo;
+  $('pergunta-texto').textContent = texto || '';
+  $('pergunta-sim').textContent = sim;
+  $('pergunta-nao').textContent = nao;
+  dlg.returnValue = '';
+  return new Promise((resolver) => {
+    dlg.addEventListener('close', () => resolver(dlg.returnValue === 'sim'), { once: true });
+    dlg.showModal();
+  });
+}
+
 function abrirCamada(fechar) {
   if (!(history.state && history.state.camada)) history.pushState({ camada: true }, '');
   camadaAberta = fechar;
@@ -258,6 +275,7 @@ function abrirCamada(fechar) {
 }
 
 window.addEventListener('popstate', () => {
+  if ($('dlg-pergunta').open) $('dlg-pergunta').close('nao');   // "voltar" com a pergunta aberta = não
   if (history.state && history.state.camada) return;
   const fechar = camadaAberta;
   camadaAberta = null;
@@ -385,7 +403,11 @@ $('form-login').addEventListener('submit', async (ev) => {
 
 $('btn-sair').addEventListener('click', async () => {
   const n = fila().length;
-  if (n && !confirm(`Há ${n} registro(s) ainda não enviado(s) para a planilha. Se sair agora, eles se perdem. Sair mesmo assim?`)) return;
+  if (n && !(await perguntar({
+    titulo: 'Sair do app?',
+    texto: `Há ${n} registro(s) ainda não enviado(s) para a planilha. Se sair agora, eles se perdem.`,
+    sim: 'Sair mesmo assim', nao: 'Ficar',
+  }))) return;
   try { await chamar('sair'); } catch (e) { /* sai do aparelho mesmo sem internet */ }
   for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO, CH_ESCALA]) gravarJson(ch, null);
   escalaDados = null;
@@ -567,6 +589,10 @@ function abrirDose(tipo, dose) {
   $('dose-hora').max = agoraLocal();
   $('dose-obs').value = '';
   $('dose-obs-rotulo').textContent = tipo === 'dei' ? 'Observação (opcional)' : 'Motivo (obrigatório)';
+  $('dose-hora-rotulo').textContent = tipo === 'naodei' ? 'Hora do ocorrido' : 'Hora da administração';
+  $('dose-hora-ajuda').textContent = tipo === 'naodei'
+    ? 'Já vem com a hora de agora. Ajuste se foi antes.'
+    : 'Já vem com a hora de agora. Ajuste se administrou antes.';
   $('dose-erro').textContent = '';
   $('dlg-dose').showModal();
   fecharDose = abrirCamada(() => $('dlg-dose').close());
@@ -1248,7 +1274,11 @@ function abrirCadastro(l) {
 async function mudarAtivo(l, ativo) {
   const ui = CAD_UI[cad.aba];
   const nome = ui.cartao(l);
-  if (!ativo && !confirm(`Desativar “${nome}”?\n\nSai das listas do app, mas fica guardado na planilha e dá para reativar.`)) return;
+  if (!ativo && !(await perguntar({
+    titulo: `Desativar “${nome}”?`,
+    texto: 'Sai das listas do app, mas fica guardado na planilha e dá para reativar.',
+    sim: 'Desativar', nao: 'Cancelar',
+  }))) return;
   avisar(ativo ? 'Reativando…' : 'Desativando…');
   try {
     const r = await chamar('cadastro_ativo', { tabela: cad.aba, id: l.id, ativo, uid: novoUid() });

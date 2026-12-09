@@ -100,6 +100,9 @@ input {
   cursor: pointer;
 }
 .btn-grande:disabled { opacity: 0.6; cursor: wait; }
+/* pop-ups: afirmativa verde, negativa vermelha (mesmas cores nos dois temas, texto branco legível) */
+.btn-sim { background: #2e7d32; color: #fff; }
+.btn-nao { background: #c62828; color: #fff; }
 
 .btn-link {
   border: 0;
@@ -170,7 +173,8 @@ input {
   cursor: pointer;
 }
 .btn-dei { border: 0; background: var(--ok); color: #fff; }
-.btn-naodei { border: 0; background: #c62828; color: #fff; }   /* mesmo vermelho nos dois temas: texto branco legível */
+.btn-naodei { border: 0; background: #c62828; color: #fff; }
+#pergunta-texto { margin: 0 0 16px; }   /* mesmo vermelho nos dois temas: texto branco legível */
 .chips.hoje-abas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 0 0 12px; }
 .chips.hoje-abas .chip { cursor: pointer; font-weight: 600; font-size: 0.85rem; padding: 8px 4px; text-align: center; border-radius: var(--raio); }
 .hoje-abas .chip.alerta:not(.ativo) { border-color: var(--erro); color: var(--erro); }

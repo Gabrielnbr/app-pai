@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>Saúde do Pai</title>
-  <link rel="stylesheet" href="estilo.css?v=0.12.0">
+  <link rel="stylesheet" href="estilo.css?v=0.12.1">
 </head>
 <body>
   <header class="topo">
@@ -108,8 +108,9 @@
       <label>Responsável
         <select id="dose-responsavel"></select>
       </label>
-      <label>Hora
+      <label><span id="dose-hora-rotulo">Hora da administração</span>
         <input id="dose-hora" type="datetime-local">
+        <span id="dose-hora-ajuda" class="ajuda">Já vem com a hora de agora. Ajuste se administrou antes.</span>
       </label>
       <label><span id="dose-obs-rotulo">Observação</span>
         <textarea id="dose-obs" rows="2" maxlength="500"></textarea>
@@ -117,14 +118,26 @@
 
       <p id="dose-erro" class="erro" role="alert"></p>
       <div class="botoes">
-        <button id="dose-cancelar" class="btn-link" type="button">Cancelar</button>
-        <button id="dose-confirmar" class="btn-grande" type="submit">Confirmar</button>
+        <button id="dose-cancelar" class="btn-grande btn-nao" type="button">Cancelar</button>
+        <button id="dose-confirmar" class="btn-grande btn-sim" type="submit">Confirmar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Pergunta sim/não (no lugar do confirm() do navegador): afirmativa verde, negativa vermelha -->
+  <dialog id="dlg-pergunta">
+    <form method="dialog">
+      <h2 id="pergunta-titulo"></h2>
+      <p id="pergunta-texto"></p>
+      <div class="botoes">
+        <button id="pergunta-nao" class="btn-grande btn-nao" value="nao">Cancelar</button>
+        <button id="pergunta-sim" class="btn-grande btn-sim" value="sim">Confirmar</button>
       </div>
     </form>
   </dialog>
 
   <div id="aviso" class="aviso" hidden></div>
 
-  <script src="app.js?v=0.12.0"></script>
+  <script src="app.js?v=0.12.1"></script>
 </body>
 </html>
