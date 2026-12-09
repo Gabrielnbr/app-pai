@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.9.0';
+const VERSAO = '0.10.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 const COLUNAS_ACESSO_EXTRAS = ['email', 'data_nascimento'];   // para refazer a senha sozinho; criadas pelo menu se faltarem
@@ -41,7 +41,8 @@ const DESTAQUES_SINAIS = {      // T5: valores que aparecem em destaque no hist�
 // relidas quando alguém as edita na planilha (onEdit) ou quando o app grava nelas; no máximo a cada CACHE_MIN.
 // A aba administracao é sempre lida da planilha.
 const ABAS_EM_CACHE = ['acesso', 'paciente', 'equipe', 'medicamento', 'prescricao', 'prescricao_horario', 'escala',
-  'especialidade', 'agenda_recorrente', 'unidade_concentracao', 'unidade_apresentacao', 'forma_farmaceutica'];
+  'especialidade', 'agenda_recorrente', 'unidade_concentracao', 'unidade_apresentacao', 'forma_farmaceutica',
+  'via_administracao'];
 const CACHE_MIN = 30;
 let MEMO_ = {};       // tabelas já lidas nesta execução
 let PLANILHA_ = null;
@@ -232,7 +233,7 @@ function montarHoje_(u) {
           id: a.id,
           paciente: pac ? pac.nome : '',
           remedio: nomeRemedio(meds[a.medicamento_id]) || a.medicamento_id,
-          dose: (a.dose + ' ' + a.unidade).trim(),
+          dose: doseTexto_(a.dose, a.unidade),
           via: p.via || '',
           posologia: p.posologia || '',
           esporadica: !a.horario_id,
@@ -262,7 +263,7 @@ function montarHoje_(u) {
       return {
         id: p.id,
         paciente: pacIdx[p.paciente_id].nome,
-        texto: (nomeRemedio(meds[p.medicamento_id]) || p.medicamento_id) + ' — ' + p.dose + ' ' + p.unidade +
+        texto: (nomeRemedio(meds[p.medicamento_id]) || p.medicamento_id) + ' — ' + doseTexto_(p.dose, p.unidade) +
           (p.via ? ' · ' + p.via : ''),
         posologia: p.posologia || '',
       };
@@ -500,7 +501,17 @@ function nomeRemedio_(m) {
   const igual = String(m.principio_ativo || m.nome).toLowerCase() === String(m.nome).toLowerCase();
   return igual ? m.nome + concentracaoRemedio_(m) : m.nome + ' (' + principioRemedio_(m) + ')';
 }
-const UNIDADES_POR_PECA_ = ['comprimido', 'cápsula'];   // "50 mg" já diz "por comprimido"
+const UNIDADES_POR_PECA_ = ['comprimido', 'cápsula'];
+
+/** "2 gotas", "1 gota", "1,5 comprimido", "10 ml": o plural é só na tela; a planilha guarda a unidade como está na lista. */
+function doseTexto_(dose, unidade) {
+  const n = parseFloat(String(dose).replace(',', '.'));
+  let u = String(unidade || '');
+  if (n >= 2 && u.length > 2 && /^[a-zà-ú]+$/.test(u)) {
+    u = /ão$/.test(u) ? u.replace(/ão$/, 'ões') : /[aeioêé]$/.test(u) ? u + 's' : u;
+  }
+  return (String(dose == null ? '' : dose) + ' ' + u).trim();
+}   // "50 mg" já diz "por comprimido"
 
 // ---------------------------------------------------------------- Histórico e correção
 
@@ -557,7 +568,7 @@ function historico_(u, dados) {
     if (!dia) return;
     const x = item(a, quando, 'dose', pendente ? null : a.editado_em || a.registrado_em);
     x.remedio = nomeRemedio_(meds[a.medicamento_id]) || a.medicamento_id;
-    x.dose = (a.dose + ' ' + a.unidade).trim();
+    x.dose = doseTexto_(a.dose, a.unidade);
     x.status = a.status;
     x.esporadica = !a.horario_id;
     x.prevista = prevista ? Utilities.formatDate(prevista, tz, 'HH:mm') : '';
@@ -912,13 +923,14 @@ const CADASTROS_ = {
   unidade_concentracao: { prefixo: 'UCO', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
   unidade_apresentacao: { prefixo: 'UAP', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
   forma_farmaceutica: { prefixo: 'FRM', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
+  via_administracao: { prefixo: 'VIA', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
   equipe: { prefixo: 'EQP', unico: 'nome',
     campos: { nome: 'texto!', funcao: 'lista:funcao!', especialidade_id: 'id:especialidade', email: 'email' } },
   medicamento: { prefixo: 'MED', campos: { nome: 'texto!', principio_ativo: 'texto', concentracao_valor: 'numero',
     concentracao_unidade: 'nome:unidade_concentracao', por_quantidade: 'numero', por_unidade: 'nome:unidade_apresentacao',
     forma: 'nome:forma_farmaceutica', observacao: 'texto' } },
   prescricao: { prefixo: 'PRE', campos: { paciente_id: 'id:paciente!', medicamento_id: 'id:medicamento!',
-    tipo: 'lista:tipo_prescricao!', dose: 'numero!', unidade: 'nome:unidade_concentracao|unidade_apresentacao!', via: 'texto!', posologia: 'texto',
+    tipo: 'lista:tipo_prescricao!', dose: 'numero!', unidade: 'nome:unidade_concentracao|unidade_apresentacao!', via: 'nome:via_administracao!', posologia: 'texto',
     horarios: 'horarios', data_inicio: 'data!', data_fim: 'data', observacao: 'texto' },
     versao: ['paciente_id', 'medicamento_id', 'tipo', 'dose', 'unidade', 'via', 'horarios'] },
   agenda_recorrente: { prefixo: 'AGR', campos: { profissional_id: 'id:equipe!', dia_semana: 'lista:dia_semana!',
@@ -956,6 +968,7 @@ const DEPENDENTES_ = {
   unidade_apresentacao: [['medicamento', 'por_unidade', 'remédio(s) ativo(s)', 'nome'],
     ['prescricao', 'unidade', 'prescrição(ões) ativa(s)', 'nome']],
   forma_farmaceutica: [['medicamento', 'forma', 'remédio(s) ativo(s)', 'nome']],
+  via_administracao: [['prescricao', 'via', 'prescrição(ões) ativa(s)', 'nome']],
 };
 
 /** Algum cadastro ativo ainda usa esta linha? Devolve a mensagem, ou '' se ninguém usa. */
@@ -1230,6 +1243,7 @@ const ABAS_AUTOMATICAS_ = {
   unidade_concentracao: ['id', 'nome', 'ativo'],
   unidade_apresentacao: ['id', 'nome', 'ativo'],
   forma_farmaceutica: ['id', 'nome', 'ativo'],
+  via_administracao: ['id', 'nome', 'ativo'],
 };
 
 /** Valores com que a aba nasce (os que eram fixos no app até a 0.7). Depois, o admin acrescenta pela tela Cadastros. */
@@ -1238,15 +1252,17 @@ const SEMENTES_ = {
   unidade_apresentacao: ['comprimido', 'cápsula', 'ml', 'gota', 'sachê', 'aplicação', 'jato'],
   forma_farmaceutica: ['Comprimido', 'Cápsula', 'Gotas', 'Xarope/Solução', 'Granulado/Pó', 'Injetável', 'Pomada/Creme',
     'Inalatório', 'Outro'],
+  via_administracao: ['Oral', 'Sublingual', 'Ocular', 'Nasal', 'Otológica', 'Tópica', 'Inalatória', 'Subcutânea',
+    'Intramuscular', 'Endovenosa', 'Sonda', 'Retal', 'Outra'],
 };
 
 /** Cria as abas de listas que faltarem (confere a cada 6 h; a marca fica no cache). */
 function garantirListas_() {
   const cache = CacheService.getScriptCache();
-  if (cache.get('estrutura_0.9')) return;
+  if (cache.get('estrutura_0.10')) return;
   Object.keys(SEMENTES_).forEach(function (nome) { abaAutomatica_(nome); });
   COLUNAS_NOVAS_.forEach(function (c) { garantirColuna_(c[0], c[1], c[2]); });
-  cache.put('estrutura_0.9', '1', 6 * 3600);
+  cache.put('estrutura_0.10', '1', 6 * 3600);
 }
 
 /** Colunas que entraram depois em abas que já existiam: [aba, coluna nova, coluna de onde vem o valor inicial]. */

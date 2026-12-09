@@ -270,6 +270,8 @@ select, textarea {
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .chip { border: 1px solid var(--borda); border-radius: 999px; padding: 6px 12px; background: var(--cartao); color: var(--texto); }
 .chip.ativo { background: var(--primaria); color: var(--primaria-texto); border-color: var(--primaria); }
+.cad-grupos { border-bottom: 1px solid var(--borda); padding-bottom: 12px; }
+.cad-grupos .chip { font-weight: 600; padding: 8px 18px; }
 .dia { font-size: 1rem; margin: 18px 0 8px; color: var(--suave); }
 .resumo-dia { display: grid; gap: 4px; margin-bottom: 10px; font-size: 0.95rem; }
 .linha-hist {

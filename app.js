@@ -650,7 +650,6 @@ function desenharEnvios() {
 const LISTAS = {
   tipoHidrico: ['Água', 'Suco', 'Leite', 'Sopa/Alimento líquido', 'Soro/Hidratação EV', 'Dieta enteral', 'Urina', 'Vômito', 'Drenagem', 'Outro'],
   corFezes: ['Marrom', 'Amarelada', 'Esverdeada', 'Escura/Preta', 'Clara/Esbranquiçada', 'Com sangue'],
-  via: ['Oral', 'Sublingual', 'Subcutânea', 'Intramuscular', 'Endovenosa', 'Tópica', 'Inalatória', 'Sonda', 'Retal', 'Outra'],
   funcao: ['Técnico(a) de enfermagem', 'Enfermeiro(a)', 'Cuidador(a)', 'Familiar', 'Médico(a)', 'Terapeuta'],
 };
 
@@ -877,6 +876,15 @@ function textoRemedio(m) {
   const igual = String(m.principio_ativo || m.nome).toLowerCase() === String(m.nome).toLowerCase();
   return igual ? m.nome + textoConcentracao(m) : `${m.nome} (${textoPrincipio(m)})`;
 }
+/** "2 gotas", "1 gota", "1,5 comprimido", "10 ml": o plural é só na tela; a planilha guarda a unidade como está na lista. */
+function doseTexto(dose, unidade) {
+  const n = parseFloat(String(dose).replace(',', '.'));
+  let u = String(unidade || '');
+  if (n >= 2 && u.length > 2 && /^[a-zà-ú]+$/.test(u)) {
+    u = /ão$/.test(u) ? u.replace(/ão$/, 'ões') : /[aeioêé]$/.test(u) ? u + 's' : u;
+  }
+  return `${dose ?? ''} ${u}`.trim();
+}
 function nomeCad(tabela, id) {
   const l = ((cad.dados && cad.dados[tabela]) || []).find((x) => x.id === id);
   if (!l) return id || '';
@@ -901,9 +909,9 @@ function nomesLista(tabelas, atual) {
   return nomes;
 }
 
-/** Cadastro de uma lista simples (só o nome). */
+/** Cadastro de uma lista simples (só o nome), no grupo Auxiliares. */
 const listaSimples = (titulo, singular, icone, nota) => ({
-  titulo, singular, icone, nota, feminino: true, cartao: (l) => l.nome,
+  titulo, singular, icone, nota, feminino: true, auxiliar: true, cartao: (l) => l.nome,
   campos: [{ nome: 'nome', rotulo: 'Nome', ordenar: true }],
 });
 
@@ -922,7 +930,7 @@ const CAD_UI = {
         opcoes: (l) => nomesLista(['unidade_apresentacao'], l.por_unidade) },
       { nome: 'forma', rotulo: 'Forma', tipo: 'lista', filtro: true, ordenar: true,
         opcoes: (l) => nomesLista(['forma_farmaceutica'], l.forma),
-        ajuda: 'Falta uma unidade ou forma? Cadastre nas abas “Unid. de concentração”, “Unid. de apresentação” ou “Formas”.' },
+        ajuda: 'Falta uma unidade ou forma? Cadastre em Auxiliares.' },
       { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
     ],
   },
@@ -930,7 +938,7 @@ const CAD_UI = {
     titulo: 'Prescrições', singular: 'prescrição', feminino: true, icone: '📝',
     nota: 'Mudar paciente, remédio, tipo, dose, unidade, via ou horários cria uma nova versão que vale a partir de hoje; '
       + 'a antiga é desativada e fica no histórico.',
-    cartao: (l) => `${nomeCad('medicamento', l.medicamento_id)} — ${l.dose} ${l.unidade}`,
+    cartao: (l) => `${nomeCad('medicamento', l.medicamento_id)} — ${doseTexto(l.dose, l.unidade)}`,
     campos: [
       { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'lista', ref: 'paciente', opcoes: (l) => opcoesCad('paciente', l.paciente_id), filtro: true, ordenar: true },
       { nome: 'medicamento_id', rotulo: 'Remédio', tipo: 'lista', ref: 'medicamento', opcoes: (l) => opcoesCad('medicamento', l.medicamento_id), filtro: true, ordenar: true },
@@ -938,7 +946,8 @@ const CAD_UI = {
       { nome: 'dose', rotulo: 'Dose', tipo: 'numero', meia: true, ordenar: true },
       { nome: 'unidade', rotulo: 'Unidade', tipo: 'lista', meia: true, filtro: true,
         opcoes: (l) => nomesLista(['unidade_apresentacao', 'unidade_concentracao'], l.unidade) },
-      { nome: 'via', rotulo: 'Via', tipo: 'lista', opcoes: LISTAS.via, filtro: true },
+      { nome: 'via', rotulo: 'Via', tipo: 'lista', filtro: true, opcoes: (l) => nomesLista(['via_administracao'], l.via),
+        ajuda: 'Falta uma via ou unidade? Cadastre em Auxiliares.' },
       { nome: 'horarios', rotulo: 'Horários', exemplo: 'Ex.: 08:00, 20:00', ajuda: 'Só na Regular', ordenar: true },
       { nome: 'posologia', rotulo: 'Orientação', exemplo: 'Ex.: 12/12h; se febre ≥ 37,8 °C' },
       { nome: 'data_inicio', rotulo: 'Início', tipo: 'date', meia: true, ordenar: true },
@@ -965,7 +974,7 @@ const CAD_UI = {
     ],
   },
   especialidade: {
-    titulo: 'Especialidades', singular: 'especialidade', feminino: true, icone: '🩺', cartao: (l) => l.nome,
+    titulo: 'Especialidades', singular: 'especialidade', feminino: true, auxiliar: true, icone: '🩺', cartao: (l) => l.nome,
     campos: [{ nome: 'nome', rotulo: 'Nome', ordenar: true }],
   },
   agenda_recorrente: {
@@ -992,6 +1001,7 @@ const CAD_UI = {
   unidade_apresentacao: listaSimples('Unid. de apresentação', 'unidade', '📦',
     'Em que o remédio vem e se dá: o “sachê” de “600 mg por sachê” (comprimido, ml, gota…). Também aparece na dose da prescrição.'),
   forma_farmaceutica: listaSimples('Formas', 'forma', '💠', 'Forma do remédio: comprimido, gotas, granulado…'),
+  via_administracao: listaSimples('Vias', 'via', '💧', 'Por onde o remédio entra: oral, ocular, nasal… Aparece na prescrição.'),
 };
 
 /** Texto que a pessoa vê de um campo (nome no lugar do id). */
@@ -1033,10 +1043,23 @@ function desenharCadastros() {
   if (!estado) return;
   const ui = CAD_UI[cad.aba];
   const tela = $('tela-cadastros');
-  const abas = el('div', { class: 'chips' }, Object.entries(CAD_UI).map(([k, u]) => el('button', {
-    class: 'chip' + (k === cad.aba ? ' ativo' : ''), type: 'button',
-    onclick: () => { cad.aba = k; desenharCadastros(); },
-  }, `${u.icone} ${u.titulo}`)));
+  // dois grupos: Principais (o que se cadastra no dia a dia) e Auxiliares (listas usadas pelos principais)
+  const auxiliar = !!ui.auxiliar;
+  const grupos = el('div', { class: 'chips cad-grupos' }, [['Principais', false], ['Auxiliares', true]].map(([t, aux]) =>
+    el('button', {
+      class: 'chip' + (aux === auxiliar ? ' ativo' : ''), type: 'button',
+      onclick: () => {
+        if (aux === auxiliar) return;
+        cad.aba = Object.keys(CAD_UI).find((k) => !!CAD_UI[k].auxiliar === aux);
+        desenharCadastros();
+      },
+    }, t)));
+  const abas = el('div', {}, grupos, el('div', { class: 'chips' }, Object.entries(CAD_UI)
+    .filter(([, u]) => !!u.auxiliar === auxiliar)
+    .map(([k, u]) => el('button', {
+      class: 'chip' + (k === cad.aba ? ' ativo' : ''), type: 'button',
+      onclick: () => { cad.aba = k; desenharCadastros(); },
+    }, `${u.icone} ${u.titulo}`))));
   if (!cad.dados) {
     return preencher(tela, el('h2', { class: 'titulo-secao' }, 'Cadastros'), abas, el('p', { class: 'nota' }, 'Carregando…'));
   }
