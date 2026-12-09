@@ -712,7 +712,6 @@ function desenharEnvios() {
 // ---------------------------------------------------------------- formulários (moldes)
 
 const LISTAS = {
-  corFezes: ['Marrom', 'Amarelada', 'Esverdeada', 'Escura/Preta', 'Clara/Esbranquiçada', 'Com sangue'],
   funcao: ['Técnico(a) de enfermagem', 'Enfermeiro(a)', 'Cuidador(a)', 'Familiar', 'Médico(a)', 'Terapeuta'],
 };
 
@@ -729,11 +728,18 @@ function campo(c) {
       entrada = el('select', { id, name: c.nome }, c.semEscolha ? null : el('option', { value: '' }, 'Escolha…'),
         (typeof c.opcoes === 'function' ? c.opcoes() : c.opcoes).map((o) => (typeof o === 'string' ? el('option', { value: o }, o) : el('option', { value: o.valor }, o.texto))));
       break;
-    case 'botoes':
+    case 'botoes': {
       // com descricoes: um botão por linha, o número e ao lado o que ele quer dizer
-      entrada = el('div', { class: 'grupo-botoes' + (c.descricoes ? ' vertical' : c.opcoes.length > 4 ? ' muitos' : '') },
-        c.opcoes.map((o, i) => el('label', {}, el('input', { type: 'radio', name: c.nome, value: o }),
+      const ops = typeof c.opcoes === 'function' ? c.opcoes() : c.opcoes;
+      entrada = el('div', { class: 'grupo-botoes' + (c.descricoes ? ' vertical' : ops.length > 4 ? ' muitos' : '') },
+        ops.map((o, i) => el('label', {}, el('input', { type: 'radio', name: c.nome, value: o }),
           c.descricoes ? el('span', {}, el('strong', {}, o), el('span', {}, c.descricoes[i])) : el('span', {}, o))));
+      break;
+    }
+    case 'marcas':
+      // caixas independentes (marca uma, várias ou nenhuma); cada uma grava "Sim"/"Não" no próprio nome
+      entrada = el('div', { class: 'grupo-botoes marcas' },
+        c.opcoes.map((o) => el('label', {}, el('input', { type: 'checkbox', name: o.nome, value: 'Sim' }), el('span', {}, o.texto))));
       break;
     case 'area':
       entrada = el('textarea', { id, name: c.nome, rows: 2, maxlength: 500 });
@@ -755,8 +761,9 @@ function campo(c) {
       entrada = el('input', { id, name: c.nome, type: c.tipo || 'text', value: c.valor, placeholder: c.exemplo, autocomplete: c.autocomplete });
   }
   const rotulo = c.rotulo + (c.unidade ? ` (${c.unidade})` : '');
-  const cx = el(c.tipo === 'botoes' ? 'fieldset' : 'label', { class: 'campo' + (c.meia ? ' meia' : '') },
-    c.tipo === 'botoes' ? el('legend', {}, rotulo) : rotulo,
+  const grupo = c.tipo === 'botoes' || c.tipo === 'marcas';
+  const cx = el(grupo ? 'fieldset' : 'label', { class: 'campo' + (c.meia ? ' meia' : ''), 'data-se': c.se },
+    grupo ? el('legend', {}, rotulo) : rotulo,
     entrada,
     c.ajuda ? el('span', { class: 'ajuda' }, c.ajuda) : null);
   if (c.tipo === 'responsavel') setTimeout(() => { entrada.value = sugerirResponsavel(); });
@@ -781,8 +788,15 @@ function formulario(spec, aoVoltar, inicial = null) {
     podeSalvar ? el('button', { class: 'btn-grande', type: 'submit' }, 'Salvar') : null,
     !podeSalvar ? el('p', { class: 'nota centro-texto' }, 'Seu perfil só pode ver.') : null,
     !grava ? el('p', { class: 'nota centro-texto' }, 'Molde para revisar os campos — ainda não grava.') : null);
+  // Partes com "se": só aparecem com a marca ligada (ex.: Bristol só com Fezes); escondidas não vão no envio.
+  const mostrarPartes = () => form.querySelectorAll('[data-se]').forEach((x) => {
+    const m = form.elements[x.dataset.se];
+    x.hidden = !(m && m.checked);
+  });
+  form.addEventListener('change', mostrarPartes);
+  mostrarPartes();
   // Depois da sugestão de responsável de campo(), que também roda num setTimeout.
-  if (inicial) setTimeout(() => preencherForm(form, inicial));
+  if (inicial) setTimeout(() => { preencherForm(form, inicial); mostrarPartes(); });
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     if (!grava) return avisar('Molde: o salvar entra na próxima etapa.', 4);
@@ -796,13 +810,21 @@ function formulario(spec, aoVoltar, inicial = null) {
 function preencherForm(form, valores) {
   for (const [k, v] of Object.entries(valores)) {
     const c = form.elements[k];
-    if (c && v !== undefined && v !== null) c.value = v;   // em grupo de botões (rádio), marca a opção
+    if (!c || v === undefined || v === null) continue;
+    if (c.type === 'checkbox') c.checked = v === 'Sim';
+    else c.value = v;   // em grupo de botões (rádio), marca a opção
   }
 }
 
+/** Valores do formulário: caixa = "Sim"/"Não"; o que está escondido (parte de uma marca desligada) não vai. */
 function dadosDoForm(form) {
   const d = {};
-  for (const [k, v] of new FormData(form)) d[k] = String(v).trim();
+  for (const e of form.elements) {
+    if (!e.name || e.disabled || e.closest('[hidden]') || ['submit', 'button'].includes(e.type)) continue;
+    if (e.type === 'checkbox') d[e.name] = e.checked ? 'Sim' : 'Não';
+    else if (e.type === 'radio') { if (e.checked) d[e.name] = String(e.value).trim(); }
+    else d[e.name] = String(e.value).trim();
+  }
   return d;
 }
 
@@ -893,6 +915,31 @@ const BRISTOL = [
 /** "150" → "150 g"; registro antigo em texto fica como está. */
 const gramas = (q) => (/^\d+$/.test(String(q)) ? `${q} g` : String(q || ''));
 
+/** Listas da evacuação (Cadastros → Auxiliares); na correção, o valor antigo entra mesmo se desativado. */
+const PADRAO_LISTA = { locais_evacuacao: ['Aparelho sanitário', 'Cama'],
+  cores_fezes: ['Marrom', 'Amarelada', 'Esverdeada', 'Escura/Preta', 'Clara/Esbranquiçada', 'Com sangue'] };
+const listaDoHoje = (chave) => (atual) => {
+  const nomes = (estado && estado[chave]) || PADRAO_LISTA[chave];   // Hoje ainda sem a lista (antes da 0.17.0)
+  return atual && !nomes.includes(atual) ? [...nomes, atual] : nomes;
+};
+
+function conferirEvacuacao(d) {
+  if (!d.local) return 'Marque onde foi.';
+  if (d.massagem !== 'Sim' && d.tem_gases !== 'Sim' && d.fezes !== 'Sim') return 'Marque o que houve: massagem, gases ou fezes.';
+  if (d.tem_gases === 'Sim' && !d.gases) return 'Gases: marque pouco, médio ou muito.';
+  if (d.fezes !== 'Sim') return '';
+  if (!d.bristol) return 'Marque a escala de Bristol (1 a 7).';
+  if (vazio(d.quantidade) || !(num(d.quantidade) > 0 && num(d.quantidade) <= 2000)) return 'Quantidade: informe em gramas (1 a 2000).';
+  return '';
+}
+
+/** "Cama · massagem · gases médio · Bristol 4 · 100 g · Marrom" (registro antigo, sem local: só as fezes). */
+function textoEvacuacao(v) {
+  return [v.local, v.massagem === 'Sim' ? 'massagem' : '', v.gases ? 'gases ' + v.gases.toLowerCase() : '',
+    v.bristol ? `Bristol ${v.bristol} · ${gramas(v.quantidade)}` + (v.cor ? ` · ${v.cor}` : '') : '']
+    .filter(Boolean).join(' · ');
+}
+
 const FORMULARIOS = {
   sinais: { titulo: 'Sinais vitais', icone: '❤️', acao: 'registrar_sinais', conferir: conferirSinais, descrever: descreverSinais, campos: [
     { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'paciente' },
@@ -908,16 +955,20 @@ const FORMULARIOS = {
   ] },
   entrada: formHidrico('Entrada', 'Entrada hídrica', '🥤'),
   saida: formHidrico('Saída', 'Saída hídrica', '🚻'),
+  // um episódio: onde + o que houve (massagem, gases, fezes) em qualquer combinação (0.17.0)
   evacuacao: { titulo: 'Evacuação', icone: '🚽', acao: 'registrar_evacuacao',
-    conferir: (d) => (!d.bristol ? 'Marque a escala de Bristol (1 a 7).'
-      : (vazio(d.quantidade) || !(num(d.quantidade) > 0 && num(d.quantidade) <= 2000)) ? 'Quantidade: informe em gramas (1 a 2000).' : ''),
-    descrever: (d) => `Evacuação: Bristol ${d.bristol} · ${gramas(d.quantidade)}` + (d.cor ? ` · ${d.cor}` : ''),
+    conferir: conferirEvacuacao,
+    descrever: (d) => 'Evacuação: ' + textoEvacuacao(d.fezes === 'Sim' ? d : { ...d, bristol: '' }),
     campos: [
     { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'paciente' },
-    { nome: 'bristol', rotulo: 'Escala de Bristol', tipo: 'botoes', opcoes: ['1', '2', '3', '4', '5', '6', '7'], descricoes: BRISTOL },
+    { nome: 'local', rotulo: 'Onde', tipo: 'botoes', opcoes: listaDoHoje('locais_evacuacao') },
+    { nome: '_houve', rotulo: 'O que houve (toque em um ou mais)', tipo: 'marcas',
+      opcoes: [{ nome: 'massagem', texto: 'Massagem' }, { nome: 'tem_gases', texto: 'Gases' }, { nome: 'fezes', texto: 'Fezes' }] },
+    { nome: 'gases', rotulo: 'Gases', tipo: 'botoes', opcoes: ['Pouco', 'Médio', 'Muito'], se: 'tem_gases' },
+    { nome: 'bristol', rotulo: 'Escala de Bristol', tipo: 'botoes', opcoes: ['1', '2', '3', '4', '5', '6', '7'], descricoes: BRISTOL, se: 'fezes' },
     { nome: 'quantidade', rotulo: 'Quantidade aproximada', tipo: 'numero', unidade: 'g', passo: '1', min: 1, max: 2000,
-      ajuda: 'Estimativa no olho: 50 g, 100 g, 200 g…' },
-    { nome: 'cor', rotulo: 'Cor', tipo: 'lista', opcoes: LISTAS.corFezes },
+      ajuda: 'Estimativa no olho: 50 g, 100 g, 200 g…', se: 'fezes' },
+    { nome: 'cor', rotulo: 'Cor', tipo: 'lista', opcoes: listaDoHoje('cores_fezes'), se: 'fezes' },
     ...RODAPE_REGISTRO,
   ] },
 };
@@ -1105,6 +1156,9 @@ const CAD_UI = {
     'Em que o medicamento vem e é administrado: o “sachê” de “600 mg por sachê” (comprimido, ml, gota…). Também aparece na dose da prescrição.'),
   forma_farmaceutica: listaSimples('Formas', 'forma', '💠', 'Forma do medicamento: comprimido, gotas, granulado…'),
   via_administracao: listaSimples('Vias', 'via', '💧', 'Por onde o medicamento entra: oral, ocular, nasal… Aparece na prescrição.'),
+  local_evacuacao: { ...listaSimples('Locais da evacuação', 'local', '📍',
+    'Desativar tira da lista; os registros antigos ficam como estão.'), feminino: false },
+  cor_fezes: listaSimples('Cores das fezes', 'cor', '🎨', 'Cores que aparecem no campo Cor da evacuação.'),
   tipo_hidrico: {
     titulo: 'Tipos de hídrico', singular: 'tipo de hídrico', icone: '🥤', auxiliar: true,
     nota: 'O que aparece em "O que entrou" (Entrada hídrica) e "O que saiu" (Saída hídrica). '
@@ -1115,6 +1169,29 @@ const CAD_UI = {
       { nome: 'nome', rotulo: 'Nome', ordenar: true },
     ],
   },
+};
+
+/** O que cada cadastro é: [para que serve, onde aparece, de que outros cadastros depende]. */
+const SOBRE_CAD = {
+  medicamento: ['Cada remédio da casa: nome, princípio ativo e concentração.',
+    'Prescrições (qual remédio dar) e, por elas, as doses do Hoje e do Histórico.',
+    'Unid. de concentração, Unid. de apresentação e Formas.'],
+  prescricao: ['O que o médico mandou dar: remédio, dose, via, horários e período. É dela que saem as doses do dia.',
+    'Hoje (doses e esporádicas) e Histórico.', 'Pacientes, Medicamentos, Unidades e Vias.'],
+  equipe: ['Todas as pessoas que cuidam ou atendem (enfermagem, família, médicos, terapeutas) e o login de quem entra no app.',
+    'Responsável de cada registro, Escala e Atendimentos fixos.', 'Especialidades.'],
+  paciente: ['Quem recebe os cuidados.', 'Prescrições e todos os registros.', ''],
+  agenda_recorrente: ['Atendimentos que se repetem (ex.: fisioterapia toda terça).',
+    'Escala: entram sozinhos 30 dias à frente.', 'Equipe (o profissional).'],
+  especialidade: ['Área de médicos e terapeutas (Clínica geral, Fisioterapia…).', 'Equipe.', ''],
+  unidade_concentracao: ['Unidade de quanto remédio há: mg, mcg, %…', 'Medicamentos (concentração) e dose da Prescrição.', ''],
+  unidade_apresentacao: ['Em que o remédio vem e é dado: comprimido, ml, gota, sachê…', 'Medicamentos e dose da Prescrição.', ''],
+  forma_farmaceutica: ['Forma do remédio: comprimido, gotas, xarope…', 'Medicamentos.', ''],
+  via_administracao: ['Por onde o remédio entra: oral, sonda, ocular…', 'Prescrições e doses.', ''],
+  tipo_hidrico: ['O que entra e o que sai no balanço hídrico: água, dieta, urina…',
+    'Registrar → Entrada hídrica e Saída hídrica.', ''],
+  local_evacuacao: ['Onde foi o episódio: aparelho sanitário, cama…', 'Registrar → Evacuação (campo Onde).', ''],
+  cor_fezes: ['Cor das fezes.', 'Registrar → Evacuação (campo Cor).', ''],
 };
 
 /** Texto que a pessoa vê de um campo (nome no lugar do id). */
@@ -1215,9 +1292,14 @@ function desenharCadastros() {
       el('div', { class: 'campo-mini sentido' }, botaoSentido),
     ));
 
+  const sobre = SOBRE_CAD[cad.aba];
   preencher(tela,
     el('h2', { class: 'titulo-secao' }, 'Cadastros'),
     abas,
+    sobre ? el('div', { class: 'cad-sobre' },
+      el('p', {}, el('strong', {}, 'Para que serve: '), sobre[0]),
+      el('p', {}, el('strong', {}, 'Aparece em: '), sobre[1]),
+      sobre[2] ? el('p', {}, el('strong', {}, 'Usa: '), sobre[2]) : null) : null,
     el('div', { class: 'cad-topo' },
       el('input', { type: 'search', placeholder: `Buscar em ${ui.titulo.toLowerCase()}…`, value: cad.busca, 'aria-label': 'Buscar',
         oninput: (ev) => { cad.busca = ev.target.value; desenharListaCad(); } }),
@@ -1388,7 +1470,7 @@ if (historico && historico.r.escolhido) {   // volta no último período escolhi
 }
 const ORDENS_HIST = { ocorreu: 'Quando ocorreu', lancado: 'Quando foi lançado', responsavel: 'Responsável' };
 const SITUACOES_HIST = ['Administrado', 'Recusado', 'Não administrado', 'Sem registro'];
-const BUSCA_TIPO = { dose: 'dose medicamento', sinais: 'sinais vitais', hidrico: 'hídrico', evacuacao: 'evacuação bristol' };
+const BUSCA_TIPO = { dose: 'dose medicamento', sinais: 'sinais vitais', hidrico: 'hídrico', evacuacao: 'evacuação bristol fezes gases massagem' };
 const situacaoHist = (i) => (i.registro !== 'dose' ? '' : i.status === 'Pendente' ? 'Sem registro' : i.status);
 const dataCurta = (i) => `${i.data_hora.slice(8, 10)}/${i.data_hora.slice(5, 7)}`;
 /** "09/12/2026 13:40" → "202612091340" (para ordenar); vazio fica no fim. */
@@ -1518,7 +1600,10 @@ function resumoDia(d) {
     el('div', {}, el('strong', {}, 'Doses: '), d.doses.length ? doses : 'nenhuma'),
     el('div', {}, el('strong', {}, 'Hídrico: '), d.hidrico.length
       ? `entrou ${d.entrada_ml} ml · saiu ${d.saida_ml} ml · saldo ${saldo} ml` : 'sem lançamentos'),
-    el('div', {}, el('strong', {}, 'Evacuações: '), String(d.evacuacao.length)));
+    el('div', {}, el('strong', {}, 'Evacuação: '), d.evacuacao.length ? [
+      `fezes ${d.evacuacao.filter((i) => i.valores.bristol).length}`,
+      `gases ${d.evacuacao.filter((i) => i.valores.gases).length}`,
+      `massagem ${d.evacuacao.filter((i) => i.valores.massagem === 'Sim').length}`].join(' · ') : 'nenhuma'));
 }
 
 /** Sinais com os valores fora do normal (T5) em destaque. */
@@ -1556,7 +1641,7 @@ function linhaHist(i, comData = false) {
     titulo = `${i.valores.sentido}: ${i.valores.volume_ml} ml · ${i.valores.tipo}`;
   } else {
     icone = '🚽';
-    titulo = `Bristol ${i.valores.bristol} · ${gramas(i.valores.quantidade)}` + (i.valores.cor ? ` · ${i.valores.cor}` : '');
+    titulo = textoEvacuacao(i.valores);
   }
   const corrigindo = fila().some((f) => f.acao === 'corrigir' && f.dados.id === i.id);
   const pode = i.pode_corrigir && estado.pode_registrar && !corrigindo;

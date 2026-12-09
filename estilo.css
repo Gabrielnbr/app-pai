@@ -318,6 +318,13 @@ select, textarea {
 main.largo { max-width: 1180px; }
 .cad-topo { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 10px; }
 .cad-topo input { margin: 0; }
+/* o que é cada cadastro (abaixo das opções, antes da busca) */
+.cad-sobre { background: var(--cartao); border: 1px solid var(--borda); border-left: 4px solid var(--primaria);
+  border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; font-size: 0.95rem; }
+.cad-sobre p { margin: 2px 0; }
+/* busca em destaque: fundo claro e borda forte, também no tema escuro */
+input[type="search"] { background: #ffffff; color: #111111; border: 2px solid var(--primaria); }
+input[type="search"]::placeholder { color: #5b6670; opacity: 1; }
 @media (min-width: 640px) { .cad-topo { grid-template-columns: 1fr auto; } .cad-novo { width: auto; padding: 0 22px; } }
 .cad-ferramentas { padding: 12px 16px; margin-bottom: 4px; }
 .cad-ferramentas summary { cursor: pointer; font-weight: 600; color: var(--primaria); }
