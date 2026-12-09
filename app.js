@@ -452,6 +452,10 @@ function desenharHoje(r) {
   $('plantao').textContent = p.pessoas.length
     ? `Plantão ${p.turno.toLowerCase()}: ${p.pessoas.map((x) => x.nome).join(', ')}`
     : `Plantão ${p.turno.toLowerCase()}: ninguém na escala`;
+  const px = v.proximo_plantao;   // servidor antigo não manda
+  $('proximo-plantao').textContent = px
+    ? `Próximo: ${px.turno.toLowerCase()} ${px.data} às ${px.inicio} — ${px.pessoas.length ? px.pessoas.map((x) => x.nome).join(', ') : 'ninguém na escala'}`
+    : '';
 
   $('hoje-data').textContent = v.data;
 

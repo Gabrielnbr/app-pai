@@ -131,6 +131,9 @@ input {
 }
 
 /* ---------------------------------------------------------------- tela Hoje */
+.plantao p { margin: 0; }
+.plantao .nota { margin-top: 4px; font-weight: 400; }
+#btn-esporadica { margin: 0 0 12px; }
 .plantao {
   margin: 0 0 12px;
   padding: 10px 14px;

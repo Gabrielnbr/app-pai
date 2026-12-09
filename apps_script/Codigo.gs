@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.11.2';
+const VERSAO = '0.12.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -278,6 +278,7 @@ function montarHoje_(u) {
     varios_pacientes: pacientes.length > 1,
     pacientes: pacientes.map(function (p) { return { id: p.id, nome: p.nome }; }),
     plantao: plantaoAgora_(agora, tz, equipeIdx),
+    proximo_plantao: proximoPlantao_(agora, tz, equipeIdx),
     atrasadas: atrasadas.sort(porHorario).map(function (d) { return d.dados; }),
     hoje: hoje.sort(porHorario).map(function (d) { return d.dados; }),
     equipe: equipe
@@ -293,10 +294,28 @@ function plantaoAgora_(agora, tz, equipeIdx) {
   const turno = hora >= 7 && hora < 19 ? 'Diurno' : 'Noturno';
   const inicio = hora < 7 ? new Date(agora.getTime() - 864e5) : agora;
   const chave = Utilities.formatDate(inicio, tz, 'yyyyMMdd');
-  const pessoas = tabela_('escala').linhas
+  return { turno: turno, pessoas: pessoasDoTurno_(chave, turno, equipeIdx) };
+}
+
+/** Quem vem no próximo turno: de dia → o noturno de hoje (19h); de noite → o diurno de amanhã (7h). */
+function proximoPlantao_(agora, tz, equipeIdx) {
+  const hora = Number(Utilities.formatDate(agora, tz, 'H'));
+  let turno, dia;
+  if (hora >= 7 && hora < 19) { turno = 'Noturno'; dia = agora; }
+  else { turno = 'Diurno'; dia = hora >= 19 ? new Date(agora.getTime() + 864e5) : agora; }
+  return {
+    turno: turno,
+    data: Utilities.formatDate(dia, tz, 'dd/MM'),
+    inicio: turno === 'Diurno' ? '07:00' : '19:00',
+    pessoas: pessoasDoTurno_(Utilities.formatDate(dia, tz, 'yyyyMMdd'), turno, equipeIdx),
+  };
+}
+
+/** Pessoas com linha Prevista na escala nesse dia (aaaaMMdd) e turno. */
+function pessoasDoTurno_(chave, turno, equipeIdx) {
+  return tabela_('escala').linhas
     .filter(function (e) { return e.situacao === 'Prevista' && e.turno === turno && chaveDia_(e.data) === chave; })
     .map(function (e) { return { id: e.profissional_id, nome: (equipeIdx[e.profissional_id] || {}).nome || e.profissional_id }; });
-  return { turno: turno, pessoas: pessoas };
 }
 
 /** Dei / Não dei numa dose Pendente. dados: { id, status, responsavel_id, data_hora?, observacao? } */

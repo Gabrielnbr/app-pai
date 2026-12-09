@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>Saúde do Pai</title>
-  <link rel="stylesheet" href="estilo.css?v=0.11.2">
+  <link rel="stylesheet" href="estilo.css?v=0.12.0">
 </head>
 <body>
   <header class="topo">
@@ -63,13 +63,12 @@
 
     <!-- Hoje: doses atrasadas, doses do dia e plantão -->
     <section id="tela-hoje" hidden>
-      <p id="plantao" class="plantao"></p>
+      <div class="plantao"><p id="plantao"></p><p id="proximo-plantao" class="nota"></p></div>
 
       <h2 class="titulo-secao">Doses de hoje <span id="hoje-data" class="nota"></span></h2>
       <div id="hoje-abas" class="chips hoje-abas" role="tablist"></div>
-      <div id="lista-hoje" class="lista"></div>
-
       <button id="btn-esporadica" class="btn-grande btn-secundario" type="button" hidden>+ Dose esporádica</button>
+      <div id="lista-hoje" class="lista"></div>
       <p class="nota centro-texto"><span id="hoje-atualizado"></span>
         <button id="btn-atualizar" class="btn-link" type="button">Atualizar</button></p>
     </section>
@@ -126,6 +125,6 @@
 
   <div id="aviso" class="aviso" hidden></div>
 
-  <script src="app.js?v=0.11.2"></script>
+  <script src="app.js?v=0.12.0"></script>
 </body>
 </html>
