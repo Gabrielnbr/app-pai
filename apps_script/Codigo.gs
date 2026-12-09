@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.18.0';
+const VERSAO = '0.18.1';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -927,7 +927,9 @@ function escala_(u, dados) {
   const dias = {};
   const ordem = [];
   // mês: do dia 1 ao último, ao meio-dia (longe da virada do dia em qualquer fuso)
-  const inicio = mes ? new Date(Number(mes[1]), Number(mes[2]) - 1, 1, 12) : agora;
+  // sem mês: começa no dia do plantão de agora (antes das 07h, o noturno de ontem ainda está em andamento)
+  const inicio = mes ? new Date(Number(mes[1]), Number(mes[2]) - 1, 1, 12)
+    : Number(Utilities.formatDate(agora, tz, 'H')) < 7 ? new Date(agora.getTime() - 864e5) : agora;
   const quantos = mes ? new Date(Number(mes[1]), Number(mes[2]), 0, 12).getDate() : ESCALA_DIAS;
   for (let i = 0; i < quantos; i++) {
     const d = new Date(inicio.getTime() + i * 864e5);

@@ -330,6 +330,8 @@ main.largo { max-width: 1180px; }
   font: inherit; font-size: 0.66rem; line-height: 1.25; text-align: left; overflow: hidden; cursor: pointer; }
 .grade-dia.fora { visibility: hidden; }
 .grade-dia.hoje { border: 2px solid var(--primaria); }
+.grade-dia.passou { opacity: 0.4; }
+.chips.hoje-abas.duas { grid-template-columns: repeat(2, 1fr); }
 .grade-num { font-weight: 700; font-size: 0.8rem; }
 .grade-turno { overflow-wrap: anywhere; padding: 1px 2px; border-radius: 3px; }
 .grade-turno.noturno { background: rgba(76, 141, 255, 0.18); }

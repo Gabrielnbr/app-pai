@@ -1713,7 +1713,10 @@ function abrirCorrecao(i) {
 let escalaDados = lerJson(CH_ESCALA, null);   // { r, quando }
 let pedidoEscala = 0;
 // Como ver (0.18.0): período (mes vazio = próximos 14 dias), filtros, ordem e lista ou grade do mês
-const verEsc = { mes: '', pessoa: 'Todos', turno: 'Todos', desc: false, modo: 'lista', alvo: '' };
+const verEsc = { mes: '', pessoa: 'Todos', turno: 'Todos', desc: false, modo: 'lista', alvo: '', parte: 'proximos' };
+/** "aaaammdd" do dia de plantão de agora: o dia só passa às 07h do dia seguinte (fim do noturno). */
+const diaPlantaoAgora = () => new Date(Date.now() - (new Date().getHours() < 7 ? 864e5 : 0))
+  .toLocaleDateString('sv-SE').replace(/-/g, '');
 const mesAtual = () => new Date().toLocaleDateString('sv-SE').slice(0, 7);
 const NOMES_MES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro',
   'novembro', 'dezembro'];
@@ -1803,9 +1806,22 @@ function ferramentasEscala(r) {
         '⇅ ' + (verEsc.desc ? 'Mais distante primeiro' : 'Mais próximo primeiro'))) : null)));
 }
 
-/** Lista por dia. Sem filtro de pessoa, mostra o turno vazio ("ninguém escalado"); com, só os dias dela. */
+/**
+ * Lista por dia, em duas abas (como as doses): "Hoje e próximos" e "Já passaram". "Mais próximo primeiro" = mais perto
+ * de hoje (no passado, o mais recente). Sem filtro de pessoa, mostra o turno vazio ("ninguém escalado"); com, só os dias dela.
+ */
 function listaEscala(r) {
-  const dias = verEsc.desc ? [...r.dias].reverse() : r.dias;
+  const atual = diaPlantaoAgora();
+  const passados = r.dias.filter((d) => d.chave < atual);
+  const proximos = r.dias.filter((d) => d.chave >= atual);
+  if (!passados.length) verEsc.parte = 'proximos';
+  const daParte = verEsc.parte === 'passados' ? [...passados].reverse() : proximos;
+  const dias = verEsc.desc ? [...daParte].reverse() : daParte;
+  const abas = passados.length ? el('div', { class: 'chips hoje-abas duas', role: 'tablist' },
+    [['passados', 'Já passaram', passados.length], ['proximos', 'Hoje e próximos', proximos.length]].map(([k, t, n]) =>
+      el('button', { type: 'button', role: 'tab', class: 'chip' + (verEsc.parte === k ? ' ativo' : ''),
+        'aria-selected': verEsc.parte === k ? 'true' : 'false', onclick: () => { verEsc.parte = k; desenharEscala(); } },
+      `${t} (${n})`))) : null;
   const cartoes = dias.map((d) => {
     const partes = ['Diurno', 'Noturno', 'Atendimento'].filter((t) => verEsc.turno === 'Todos' || verEsc.turno === t)
       .flatMap((t) => {
@@ -1816,12 +1832,13 @@ function listaEscala(r) {
       });
     return partes.length ? el('div', { class: 'cartao linha-escala', 'data-chave': d.chave }, el('strong', {}, rotuloDia(d)), partes) : null;
   }).filter(Boolean);
-  return cartoes.length ? el('div', { class: 'lista' }, cartoes) : el('p', { class: 'nota' }, 'Nada nesse período com esse filtro.');
+  return el('div', {}, abas, cartoes.length ? el('div', { class: 'lista' }, cartoes)
+    : el('p', { class: 'nota' }, verEsc.parte === 'passados' ? 'Nenhum dia passado com esse filtro.' : 'Nada daqui para frente com esse filtro.'));
 }
 
 /** Grade do mês, como a escala impressa: domingo na 1ª coluna; em cima o diurno, embaixo o noturno; tocar abre o dia. */
 function gradeEscala(r) {
-  const hoje = new Date().toLocaleDateString('sv-SE').replace(/-/g, '');
+  const hoje = diaPlantaoAgora();
   const antes = DIAS_SEMANA.indexOf(r.dias[0].dia_semana);
   const turnos = ['Diurno', 'Noturno'].filter((t) => verEsc.turno === 'Todos' || verEsc.turno === t);
   const comAtend = verEsc.turno === 'Todos' || verEsc.turno === 'Atendimento';
@@ -1833,8 +1850,10 @@ function gradeEscala(r) {
         falta ? '—' : ps.map((p) => p.nome.split(' ')[0]).join(', '));
     });
     const at = comAtend ? d.Atendimento.filter(passaEsc) : [];
-    return el('button', { type: 'button', class: 'grade-dia' + (d.chave === hoje ? ' hoje' : ''),
-      'aria-label': rotuloDia(d), onclick: () => { verEsc.modo = 'lista'; verEsc.alvo = d.chave; desenharEscala(); } },
+    return el('button', { type: 'button', class: 'grade-dia' + (d.chave === hoje ? ' hoje' : d.chave < hoje ? ' passou' : ''),
+      'aria-label': rotuloDia(d), onclick: () => {
+        verEsc.modo = 'lista'; verEsc.alvo = d.chave; verEsc.parte = d.chave < hoje ? 'passados' : 'proximos'; desenharEscala();
+      } },
     el('span', { class: 'grade-num' }, d.data.slice(0, 2)), linhas,
     at.length ? el('span', { class: 'grade-turno' }, `🩺 ${at.length}`) : null);
   };
@@ -1844,7 +1863,7 @@ function gradeEscala(r) {
       Array.from({ length: antes }, () => el('div', { class: 'grade-dia fora' })),
       r.dias.map(celula)),
     el('p', { class: 'nota' }, 'Em cima: diurno (07h–19h). Embaixo, em azul: noturno (19h–07h). — = ninguém escalado. '
-      + '🩺 = atendimentos. Toque num dia para ver os detalhes e trocar.'));
+      + '🩺 = atendimentos. Apagados: dias que já passaram (o dia vira às 07h). Toque num dia para ver os detalhes e trocar.'));
 }
 
 function itemEscala(p, d, r) {
