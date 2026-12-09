@@ -454,10 +454,22 @@ function desenharHoje(r) {
     : `Plantão ${p.turno.toLowerCase()}: ninguém na escala`;
 
   $('hoje-data').textContent = v.data;
-  $('bloco-atrasadas').hidden = !v.atrasadas.length;
-  $('lista-atrasadas').replaceChildren(...v.atrasadas.map((d) => cartaoDose(d, true)));
+
+  // três sub-abas: o que já foi registrado, o que passou da hora e o que ainda vem
+  const grupos = {
+    administradas: v.hoje.filter((d) => d.status !== 'Pendente').map((d) => [d, false]),
+    atrasadas: [...v.atrasadas.map((d) => [d, true]), ...v.hoje.filter((d) => d.status === 'Pendente' && d.atrasada).map((d) => [d, false])],
+    aadministrar: v.hoje.filter((d) => d.status === 'Pendente' && !d.atrasada).map((d) => [d, false]),
+  };
+  if (!hojeAba || !(hojeAba in grupos)) hojeAba = grupos.atrasadas.length ? 'atrasadas' : 'aadministrar';
+  $('hoje-abas').replaceChildren(...ABAS_HOJE.map(([chave, rotulo]) => el('button', {
+    class: 'chip' + (chave === hojeAba ? ' ativo' : '') + (chave === 'atrasadas' && grupos.atrasadas.length ? ' alerta' : ''),
+    type: 'button', role: 'tab', 'aria-selected': chave === hojeAba ? 'true' : 'false',
+    onclick: () => { hojeAba = chave; desenharHoje(estado); },
+  }, `${rotulo} (${grupos[chave].length})`)));
+  const lista = grupos[hojeAba];
   $('lista-hoje').replaceChildren(
-    ...(v.hoje.length ? v.hoje.map((d) => cartaoDose(d, false)) : [el('p', { class: 'nota' }, 'Nenhuma dose para hoje.')]),
+    ...(lista.length ? lista.map(([d, deOutroDia]) => cartaoDose(d, deOutroDia)) : [el('p', { class: 'nota' }, VAZIO_HOJE[hojeAba])]),
   );
   $('btn-esporadica').hidden = !(v.pode_registrar && v.esporadicas.length);
   const guardado = lerJson(CH_HOJE, null);
@@ -465,11 +477,18 @@ function desenharHoje(r) {
 }
 
 const ICONES = { Administrado: '✅', Recusado: '🚫', 'Não administrado': '❌' };
+const ABAS_HOJE = [['administradas', 'Administradas'], ['atrasadas', 'Atrasadas'], ['aadministrar', 'A administrar']];
+const VAZIO_HOJE = {
+  administradas: 'Nenhuma dose registrada hoje ainda.',
+  atrasadas: 'Nenhuma dose atrasada. ✓',
+  aadministrar: 'Nenhuma dose por administrar hoje.',
+};
+let hojeAba = null;   // sub-aba escolhida; sem escolha, abre em Atrasadas (se houver) ou A administrar
 
 function cartaoDose(d, deOutroDia) {
   const pendente = d.status === 'Pendente';
   const icone = pendente ? (d.atrasada ? '⚠️' : '⏳') : ICONES[d.status] || '';
-  const hora = d.esporadica ? d.dada : (deOutroDia ? d.prevista_dia + ' ' : '') + d.prevista;
+  const hora = d.esporadica ? d.dada : (deOutroDia ? d.prevista_dia.slice(0, 5) + ' ' : '') + d.prevista;   // "08/12 21:00"
 
   let situacao;
   if (pendente) situacao = d.atrasada ? 'Atrasada' : 'Pendente';
@@ -489,8 +508,8 @@ function cartaoDose(d, deOutroDia) {
 
   if (pendente && estado.pode_registrar) {
     cartao.append(el('div', { class: 'dose-botoes' },
-      el('button', { class: 'btn-dei', type: 'button', onclick: () => abrirDose('dei', d) }, 'Dei'),
-      el('button', { class: 'btn-naodei', type: 'button', onclick: () => abrirDose('naodei', d) }, 'Não dei'),
+      el('button', { class: 'btn-dei', type: 'button', onclick: () => abrirDose('dei', d) }, '✓ Administrado'),
+      el('button', { class: 'btn-naodei', type: 'button', onclick: () => abrirDose('naodei', d) }, '✗ Não administrado'),
     ));
   }
   return cartao;
@@ -521,8 +540,8 @@ function abrirDose(tipo, dose) {
   modoDose = { tipo, dose };
   const esporadica = tipo === 'esporadica';
 
-  $('dose-titulo').textContent = { dei: 'Dei a dose', naodei: 'Não dei a dose', esporadica: 'Dose esporádica' }[tipo];
-  $('dose-detalhe').textContent = esporadica ? 'Remédio “se necessário”. Escreva o motivo.'
+  $('dose-titulo').textContent = { dei: 'Registrar administração', naodei: 'Dose não administrada', esporadica: 'Dose esporádica' }[tipo];
+  $('dose-detalhe').textContent = esporadica ? 'Medicamento “se necessário”. Escreva o motivo.'
     : `${dose.remedio} · ${dose.dose} · previsto ${dose.prevista_dia} ${dose.prevista}`;
 
   $('dose-situacao').hidden = tipo !== 'naodei';
@@ -556,7 +575,7 @@ $('dlg-dose').addEventListener('close', () => fecharDose());
 
 $('dose-prescricao').addEventListener('change', () => {
   const p = estado.esporadicas.find((x) => x.id === $('dose-prescricao').value);
-  $('dose-detalhe').textContent = p && p.posologia ? 'Orientação: ' + p.posologia : 'Remédio “se necessário”. Escreva o motivo.';
+  $('dose-detalhe').textContent = p && p.posologia ? 'Orientação: ' + p.posologia : 'Medicamento “se necessário”. Escreva o motivo.';
 });
 
 /** As mesmas regras do servidor, para avisar na hora (o servidor confere de novo). */
@@ -583,7 +602,7 @@ $('form-dose').addEventListener('submit', (ev) => {
   let descricao;
   if (tipo === 'esporadica') {
     dados.prescricao_id = $('dose-prescricao').value;
-    if (!dados.prescricao_id) return erro('Escolha o remédio.');
+    if (!dados.prescricao_id) return erro('Escolha o medicamento.');
     const p = estado.esporadicas.find((x) => x.id === dados.prescricao_id);
     descricao = `Dose esporádica: ${p.texto}`;
   } else {

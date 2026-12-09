@@ -157,16 +157,20 @@ input {
 .dose-hora { font-weight: 700; font-size: 1.05rem; text-align: center; }
 .dose-hora .icone { display: block; font-size: 1.4rem; }
 .dose-corpo .nota { margin: 2px 0 0; }
-.dose-botoes { grid-column: 1 / -1; display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-top: 8px; }
+.dose-botoes { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
 .dose-botoes button {
   min-height: 52px;
-  font-size: 1.1rem;
+  font-size: 1rem;
+  padding: 6px 8px;
   font-weight: 700;
   border-radius: var(--raio);
   cursor: pointer;
 }
 .btn-dei { border: 0; background: var(--ok); color: #fff; }
-.btn-naodei { border: 2px solid var(--borda); background: transparent; color: var(--texto); }
+.btn-naodei { border: 0; background: #c62828; color: #fff; }   /* mesmo vermelho nos dois temas: texto branco legível */
+.chips.hoje-abas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 0 0 12px; }
+.chips.hoje-abas .chip { cursor: pointer; font-weight: 600; font-size: 0.85rem; padding: 8px 4px; text-align: center; border-radius: var(--raio); }
+.hoje-abas .chip.alerta:not(.ativo) { border-color: var(--erro); color: var(--erro); }
 
 .btn-secundario { margin-top: 20px; background: var(--cartao); color: var(--primaria); border: 2px solid var(--primaria); }
 .centro { display: block; margin: 12px auto 40px; }
