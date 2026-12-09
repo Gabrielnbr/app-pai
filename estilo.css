@@ -322,6 +322,19 @@ main.largo { max-width: 1180px; }
 .cad-sobre { background: var(--cartao); border: 1px solid var(--borda); border-left: 4px solid var(--primaria);
   border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; font-size: 0.95rem; }
 .cad-sobre p { margin: 2px 0; }
+/* grade do mês da escala (como a impressa: domingo primeiro) */
+.grade-mes { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; margin-bottom: 8px; }
+.grade-cab { text-align: center; font-size: 0.75rem; font-weight: 600; color: var(--suave); }
+.grade-dia { display: flex; flex-direction: column; gap: 2px; min-height: 70px; padding: 3px; margin: 0;
+  border: 1px solid var(--borda); border-radius: 6px; background: var(--cartao); color: var(--texto);
+  font: inherit; font-size: 0.66rem; line-height: 1.25; text-align: left; overflow: hidden; cursor: pointer; }
+.grade-dia.fora { visibility: hidden; }
+.grade-dia.hoje { border: 2px solid var(--primaria); }
+.grade-num { font-weight: 700; font-size: 0.8rem; }
+.grade-turno { overflow-wrap: anywhere; padding: 1px 2px; border-radius: 3px; }
+.grade-turno.noturno { background: rgba(76, 141, 255, 0.18); }
+.grade-turno.falta { color: var(--erro); font-weight: 700; }
+@media (min-width: 640px) { .grade-dia { font-size: 0.85rem; min-height: 90px; padding: 6px; } .grade-num { font-size: 0.95rem; } }
 /* busca em destaque: fundo claro e borda forte, também no tema escuro */
 input[type="search"] { background: #ffffff; color: #111111; border: 2px solid var(--primaria); }
 input[type="search"]::placeholder { color: #5b6670; opacity: 1; }

@@ -1712,15 +1712,21 @@ function abrirCorrecao(i) {
 
 let escalaDados = lerJson(CH_ESCALA, null);   // { r, quando }
 let pedidoEscala = 0;
+// Como ver (0.18.0): período (mes vazio = próximos 14 dias), filtros, ordem e lista ou grade do mês
+const verEsc = { mes: '', pessoa: 'Todos', turno: 'Todos', desc: false, modo: 'lista', alvo: '' };
+const mesAtual = () => new Date().toLocaleDateString('sv-SE').slice(0, 7);
+const NOMES_MES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro',
+  'novembro', 'dezembro'];
+const textoMes = (m) => `${NOMES_MES[Number(m.slice(5, 7)) - 1]} de ${m.slice(0, 4)}`;
 
 async function carregarEscala() {
   const meu = ++pedidoEscala;
   try {
-    const r = await chamar('escala');
+    const r = await chamar('escala', verEsc.mes ? { mes: verEsc.mes } : {});
     if (meu !== pedidoEscala) return;
     if (r.ok) {
       escalaDados = { r, quando: Date.now() };
-      gravarJson(CH_ESCALA, escalaDados);
+      if (!r.mes) gravarJson(CH_ESCALA, escalaDados);   // sem internet, abre nos próximos 14 dias
     } else if (!r.sair) avisar(r.erro, 6);
   } catch (err) {
     if (meu === pedidoEscala) avisar(escalaDados ? 'Sem conexão: mostrando a última escala guardada.' : 'Sem conexão. Tente de novo.', 5);
@@ -1748,11 +1754,97 @@ function desenharEscala() {
       el('button', { class: 'btn-link', type: 'button', onclick: () => { avisar('Atualizando…', 2); carregarEscala(); } }, 'Atualizar')),
   ];
   if (!r) return preencher(tela, topo);
-  preencher(tela, topo, el('div', { class: 'lista' }, r.dias.map((d) => el('div', { class: 'cartao linha-escala' },
-    el('strong', {}, rotuloDia(d)),
-    ['Diurno', 'Noturno'].map((t) => (d[t].length ? d[t].map((p) => itemEscala(p, d, r))
-      : el('div', { class: 'escala-item vazio' }, `${ICONE_TURNO[t]} ${t}: ninguém escalado`))),
-    d.Atendimento.map((p) => itemEscala(p, d, r))))));
+  const periodoCerto = (r.mes || '') === verEsc.mes;
+  preencher(tela, topo, ferramentasEscala(r),
+    !periodoCerto ? el('p', { class: 'nota' }, 'Carregando…')
+      : verEsc.modo === 'grade' ? gradeEscala(r) : listaEscala(r));
+  if (verEsc.alvo) {   // veio de um toque na grade: leva ao dia
+    const alvo = tela.querySelector(`[data-chave="${verEsc.alvo}"]`);
+    verEsc.alvo = '';
+    if (alvo) alvo.scrollIntoView({ block: 'start' });
+  }
+}
+
+const passaEsc = (p) => (verEsc.pessoa === 'Todos' || p.nome === verEsc.pessoa)
+  && (verEsc.turno === 'Todos' || p.turno === verEsc.turno);
+
+/** Período, lista ou grade, filtros (pessoa, turno) e ordem. */
+function ferramentasEscala(r) {
+  const trocarPeriodo = (mes) => { verEsc.mes = mes; desenharEscala(); carregarEscala(); };
+  const nomes = [...new Set([...r.equipe_plantao, ...r.equipe_atendimento].map((e) => e.nome)
+    .concat(r.dias.flatMap((d) => [...d.Diurno, ...d.Noturno, ...d.Atendimento].map((p) => p.nome))))]
+    .sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const seletor = (rotulo, chave, opcoes) => el('label', { class: 'campo-mini' }, rotulo,
+    el('select', { onchange: (ev) => { verEsc[chave] = ev.target.value; desenharEscala(); } },
+      opcoes.map((o) => el('option', { value: o, selected: o === verEsc[chave] }, o))));
+  const filtrando = verEsc.pessoa !== 'Todos' || verEsc.turno !== 'Todos';
+  return el('div', {},
+    el('div', { class: 'chips' },
+      el('button', { type: 'button', class: 'chip' + (verEsc.modo === 'lista' ? ' ativo' : ''),
+        onclick: () => { verEsc.modo = 'lista'; desenharEscala(); } }, '☰ Lista'),
+      el('button', { type: 'button', class: 'chip' + (verEsc.modo === 'grade' ? ' ativo' : ''), onclick: () => {
+        verEsc.modo = 'grade';
+        if (!verEsc.mes) trocarPeriodo(mesAtual()); else desenharEscala();   // a grade é sempre de um mês
+      } }, '▦ Grade do mês')),
+    el('details', { class: 'cartao cad-ferramentas', open: filtrando || window.innerWidth >= 768 },
+      el('summary', {}, 'Período e filtros' + (verEsc.mes ? ` · ${textoMes(verEsc.mes)}` : ' · próximos 14 dias')
+        + (filtrando ? ' · filtrando' : '')),
+      el('div', { class: 'cad-filtros' },
+        verEsc.modo === 'lista' ? el('div', { class: 'campo-mini sentido' }, el('button', {
+          class: 'chip' + (!verEsc.mes ? ' ativo' : ''), type: 'button', onclick: () => trocarPeriodo(''),
+        }, 'Próximos 14 dias')) : null,
+        el('label', { class: 'campo-mini' }, 'Mês',
+          el('input', { type: 'month', value: verEsc.mes || mesAtual(),
+            onchange: (ev) => { if (ev.target.value) trocarPeriodo(ev.target.value); } })),
+        seletor('Pessoa', 'pessoa', ['Todos', ...nomes]),
+        seletor('Turno', 'turno', ['Todos', 'Diurno', 'Noturno', 'Atendimento']),
+        verEsc.modo === 'lista' ? el('div', { class: 'campo-mini sentido' }, el('button', { class: 'chip', type: 'button',
+          onclick: () => { verEsc.desc = !verEsc.desc; desenharEscala(); } },
+        '⇅ ' + (verEsc.desc ? 'Mais distante primeiro' : 'Mais próximo primeiro'))) : null)));
+}
+
+/** Lista por dia. Sem filtro de pessoa, mostra o turno vazio ("ninguém escalado"); com, só os dias dela. */
+function listaEscala(r) {
+  const dias = verEsc.desc ? [...r.dias].reverse() : r.dias;
+  const cartoes = dias.map((d) => {
+    const partes = ['Diurno', 'Noturno', 'Atendimento'].filter((t) => verEsc.turno === 'Todos' || verEsc.turno === t)
+      .flatMap((t) => {
+        const ps = d[t].filter(passaEsc);
+        if (ps.length) return ps.map((p) => itemEscala(p, d, r));
+        return t !== 'Atendimento' && verEsc.pessoa === 'Todos' && !d[t].length
+          ? [el('div', { class: 'escala-item vazio' }, `${ICONE_TURNO[t]} ${t}: ninguém escalado`)] : [];
+      });
+    return partes.length ? el('div', { class: 'cartao linha-escala', 'data-chave': d.chave }, el('strong', {}, rotuloDia(d)), partes) : null;
+  }).filter(Boolean);
+  return cartoes.length ? el('div', { class: 'lista' }, cartoes) : el('p', { class: 'nota' }, 'Nada nesse período com esse filtro.');
+}
+
+/** Grade do mês, como a escala impressa: domingo na 1ª coluna; em cima o diurno, embaixo o noturno; tocar abre o dia. */
+function gradeEscala(r) {
+  const hoje = new Date().toLocaleDateString('sv-SE').replace(/-/g, '');
+  const antes = DIAS_SEMANA.indexOf(r.dias[0].dia_semana);
+  const turnos = ['Diurno', 'Noturno'].filter((t) => verEsc.turno === 'Todos' || verEsc.turno === t);
+  const comAtend = verEsc.turno === 'Todos' || verEsc.turno === 'Atendimento';
+  const celula = (d) => {
+    const linhas = turnos.map((t) => {
+      const ps = d[t].filter(passaEsc);
+      const falta = !d[t].length;
+      return el('span', { class: 'grade-turno ' + t.toLowerCase() + (falta ? ' falta' : '') },
+        falta ? '—' : ps.map((p) => p.nome.split(' ')[0]).join(', '));
+    });
+    const at = comAtend ? d.Atendimento.filter(passaEsc) : [];
+    return el('button', { type: 'button', class: 'grade-dia' + (d.chave === hoje ? ' hoje' : ''),
+      'aria-label': rotuloDia(d), onclick: () => { verEsc.modo = 'lista'; verEsc.alvo = d.chave; desenharEscala(); } },
+    el('span', { class: 'grade-num' }, d.data.slice(0, 2)), linhas,
+    at.length ? el('span', { class: 'grade-turno' }, `🩺 ${at.length}`) : null);
+  };
+  return el('div', {},
+    el('div', { class: 'grade-mes' },
+      ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((s) => el('div', { class: 'grade-cab' }, s)),
+      Array.from({ length: antes }, () => el('div', { class: 'grade-dia fora' })),
+      r.dias.map(celula)),
+    el('p', { class: 'nota' }, 'Em cima: diurno (07h–19h). Embaixo, em azul: noturno (19h–07h). — = ninguém escalado. '
+      + '🩺 = atendimentos. Toque num dia para ver os detalhes e trocar.'));
 }
 
 function itemEscala(p, d, r) {
