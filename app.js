@@ -736,6 +736,11 @@ function campo(c) {
           c.descricoes ? el('span', {}, el('strong', {}, o), el('span', {}, c.descricoes[i])) : el('span', {}, o))));
       break;
     }
+    case 'dias':
+      // dias da semana como no Google Agenda (D S T Q Q S S); marca um ou vários; vai como "Terça, Quinta"
+      entrada = el('div', { class: 'grupo-botoes dias' }, DIAS_SEMANA.map((dia) => el('label', { title: dia },
+        el('input', { type: 'checkbox', name: c.nome, value: dia, 'data-grupo': '1', 'aria-label': dia }), el('span', {}, dia[0]))));
+      break;
     case 'marcas':
       // caixas independentes (marca uma, várias ou nenhuma); cada uma grava "Sim"/"Não" no próprio nome
       entrada = el('div', { class: 'grupo-botoes marcas' },
@@ -761,7 +766,7 @@ function campo(c) {
       entrada = el('input', { id, name: c.nome, type: c.tipo || 'text', value: c.valor, placeholder: c.exemplo, autocomplete: c.autocomplete });
   }
   const rotulo = c.rotulo + (c.unidade ? ` (${c.unidade})` : '');
-  const grupo = c.tipo === 'botoes' || c.tipo === 'marcas';
+  const grupo = c.tipo === 'botoes' || c.tipo === 'marcas' || c.tipo === 'dias';
   const cx = el(grupo ? 'fieldset' : 'label', { class: 'campo' + (c.meia ? ' meia' : ''), 'data-se': c.se },
     grupo ? el('legend', {}, rotulo) : rotulo,
     entrada,
@@ -811,7 +816,10 @@ function preencherForm(form, valores) {
   for (const [k, v] of Object.entries(valores)) {
     const c = form.elements[k];
     if (!c || v === undefined || v === null) continue;
-    if (c.type === 'checkbox') c.checked = v === 'Sim';
+    if (c instanceof RadioNodeList && c[0] && c[0].dataset.grupo) {   // grupo de dias: "Terça, Quinta"
+      const marcados = String(v).split(',').map((x) => x.trim());
+      for (const x of c) x.checked = marcados.includes(x.value);
+    } else if (c.type === 'checkbox') c.checked = v === 'Sim';
     else c.value = v;   // em grupo de botões (rádio), marca a opção
   }
 }
@@ -821,7 +829,9 @@ function dadosDoForm(form) {
   const d = {};
   for (const e of form.elements) {
     if (!e.name || e.disabled || e.closest('[hidden]') || ['submit', 'button'].includes(e.type)) continue;
-    if (e.type === 'checkbox') d[e.name] = e.checked ? 'Sim' : 'Não';
+    if (e.type === 'checkbox' && e.dataset.grupo) {   // vários marcados no mesmo nome, na ordem da tela
+      d[e.name] = [d[e.name], e.checked ? e.value : ''].filter(Boolean).join(', ');
+    } else if (e.type === 'checkbox') d[e.name] = e.checked ? 'Sim' : 'Não';
     else if (e.type === 'radio') { if (e.checked) d[e.name] = String(e.value).trim(); }
     else d[e.name] = String(e.value).trim();
   }
@@ -1134,18 +1144,21 @@ const CAD_UI = {
   agenda_recorrente: {
     titulo: 'Atendimentos fixos', singular: 'atendimento fixo', icone: '🔁',
     nota: 'Entram sozinhos na Escala, 30 dias à frente. Mudar profissional, local ou horário cria uma nova versão; '
-      + 'a antiga é desativada e os atendimentos futuros dela são cancelados.',
+      + 'a antiga é desativada e os atendimentos futuros dela são cancelados. Mudar os dias ou a repetição ajusta a Escala '
+      + 'daqui para frente.',
     cartao: (l) => `${nomeCad('equipe', l.profissional_id)} — ${l.dia_semana} ${l.hora_inicio}`,
     campos: [
       { nome: 'profissional_id', rotulo: 'Profissional', tipo: 'lista', ref: 'equipe', filtro: true, ordenar: true,
         opcoes: (l) => opcoesCad('equipe', l.profissional_id, (e) => FUNCOES_ATENDIMENTO.includes(e.funcao)) },
-      { nome: 'dia_semana', rotulo: 'Dia da semana', tipo: 'lista', opcoes: DIAS_SEMANA, filtro: true, ordenar: true },
-      { nome: 'frequencia', rotulo: 'Frequência', tipo: 'botoes', opcoes: ['Semanal', 'Quinzenal'], filtro: true },
+      { nome: 'dia_semana', rotulo: 'Dias da semana', tipo: 'dias', filtro: true, multi: true, ordenar: true,
+        ajuda: 'Toque em um ou mais dias (D = domingo … S = sábado).' },
+      { nome: 'frequencia', rotulo: 'Repetir', tipo: 'lista', semEscolha: true, filtro: true,
+        opcoes: ['Semanal', 'Quinzenal', 'A cada 3 semanas', 'A cada 4 semanas'],
+        ajuda: 'Quinzenal e as outras contam as semanas a partir de "A partir de".' },
       { nome: 'local', rotulo: 'Local', tipo: 'botoes', opcoes: ['Em casa', 'Fora de casa'], filtro: true },
       { nome: 'hora_inicio', rotulo: 'Início', tipo: 'time', meia: true, ordenar: true },
       { nome: 'hora_fim', rotulo: 'Fim', tipo: 'time', meia: true },
-      { nome: 'data_inicio', rotulo: 'A partir de', tipo: 'date', meia: true, ordenar: true,
-        ajuda: 'Na quinzenal, conta as semanas a partir daqui' },
+      { nome: 'data_inicio', rotulo: 'A partir de', tipo: 'date', meia: true, ordenar: true },
       { nome: 'data_fim', rotulo: 'Até', tipo: 'date', meia: true, ajuda: 'Vazio = sem fim' },
       { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
     ],
@@ -1208,7 +1221,7 @@ function chaveOrdem(c, l) {
   if (v === '') return null;
   if (c.tipo === 'numero') return Number(v.replace(',', '.'));
   if (c.tipo === 'date') return v.split('/').reverse().join('');
-  if (c.nome === 'dia_semana') return DIAS_SEMANA.indexOf(v);
+  if (c.nome === 'dia_semana') return DIAS_SEMANA.indexOf(v.split(',')[0].trim());   // pelo primeiro dia
   return v;
 }
 
@@ -1280,7 +1293,9 @@ function desenharCadastros() {
     el('div', { class: 'cad-filtros' },
       seletor('Situação', cad.situacao, ['Ativos', 'Inativos', 'Todos'], (v) => { cad.situacao = v; desenharListaCad(); }),
       ui.campos.filter((c) => c.filtro).map((c) => {
-        const valores = [...new Set(linhas.map((l) => mostraCampo(c, l)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+        const valores = c.multi   // vários valores no campo ("Terça, Quinta"): filtra por cada um
+          ? DIAS_SEMANA.filter((dia) => linhas.some((l) => mostraCampo(c, l).split(', ').includes(dia)))
+          : [...new Set(linhas.map((l) => mostraCampo(c, l)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
         return seletor(c.rotulo, filtros[c.nome] || 'Todos', ['Todos', ...valores], (v) => {
           if (v === 'Todos') delete filtros[c.nome]; else filtros[c.nome] = v;
           desenharListaCad();
@@ -1322,7 +1337,10 @@ function desenharListaCad() {
   const todas = cad.dados[cad.aba] || [];
   const lista = todas
     .filter((l) => cad.situacao === 'Todos' || (cad.situacao === 'Ativos') === l.ativo)
-    .filter((l) => Object.entries(filtros).every(([k, v]) => mostraCampo(ui.campos.find((x) => x.nome === k), l) === v))
+    .filter((l) => Object.entries(filtros).every(([k, v]) => {
+      const c = ui.campos.find((x) => x.nome === k);
+      return c.multi ? mostraCampo(c, l).split(', ').includes(v) : mostraCampo(c, l) === v;
+    }))
     .filter((l) => {
       if (!palavras.length) return true;
       const texto = semAcento([l.id, ui.cartao(l), ...ui.campos.map((x) => mostraCampo(x, l))].join(' '));
