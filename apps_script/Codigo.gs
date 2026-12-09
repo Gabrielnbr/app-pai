@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.17.0';
+const VERSAO = '0.18.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -899,8 +899,13 @@ function gerarAgenda_(u) {
   if (novas.length) inserirLinhas_(esc, novas);
 }
 
-/** Hoje + ESCALA_DIAS-1 dias: plantões Diurno/Noturno e atendimentos Previstos, mais as listas para o admin. */
-function escala_(u) {
+/**
+ * Hoje + ESCALA_DIAS-1 dias (ou o mês pedido em dados.mes = "aaaa-MM", passado ou futuro): plantões Diurno/Noturno e
+ * atendimentos Previstos, mais as listas para o admin.
+ */
+function escala_(u, dados) {
+  const mes = String((dados && dados.mes) || '').match(/^(\d{4})-(\d{2})$/);
+  if (mes && (Number(mes[2]) < 1 || Number(mes[2]) > 12)) return { ok: false, erro: 'Mês inválido.' };
   const cache = CacheService.getScriptCache();
   const tz = fuso_();
   const agora = new Date();
@@ -921,8 +926,11 @@ function escala_(u) {
 
   const dias = {};
   const ordem = [];
-  for (let i = 0; i < ESCALA_DIAS; i++) {
-    const d = new Date(agora.getTime() + i * 864e5);
+  // mês: do dia 1 ao último, ao meio-dia (longe da virada do dia em qualquer fuso)
+  const inicio = mes ? new Date(Number(mes[1]), Number(mes[2]) - 1, 1, 12) : agora;
+  const quantos = mes ? new Date(Number(mes[1]), Number(mes[2]), 0, 12).getDate() : ESCALA_DIAS;
+  for (let i = 0; i < quantos; i++) {
+    const d = new Date(inicio.getTime() + i * 864e5);
     const chave = chaveDiaDe_(d, tz);
     dias[chave] = { chave: chave, data: Utilities.formatDate(d, tz, 'dd/MM/yyyy'),
       dia_semana: DIAS_SEMANA[(diaNumero_(chave) + 4) % 7], Diurno: [], Noturno: [], Atendimento: [] };
@@ -955,6 +963,7 @@ function escala_(u) {
     ok: true,
     pode_editar: u.perfil === 'admin',
     agora: plantaoAgora_(agora, tz, equipeIdx),
+    mes: mes ? mes[0] : '',
     dias: ordem.map(function (k) { return dias[k]; }),
     equipe_plantao: lista(FUNCOES_PLANTAO),
     equipe_atendimento: lista(FUNCOES_ATENDIMENTO),
