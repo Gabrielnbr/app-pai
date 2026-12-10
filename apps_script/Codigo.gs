@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.19.2';
+const VERSAO = '0.20.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -354,6 +354,9 @@ function registrarDose_(u, dados) {
     editado_por: u.usuario,
     editado_em: Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm'),
   });
+  logRegistro_(u, comum.responsavel, 'dose', a.id, 'registrou', [remedioDoLog_(a.medicamento_id),
+    'situação: ' + dados.status, 'hora: ' + Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
+    comum.observacao ? 'obs: ' + textoLivre_(comum.observacao) : ''].filter(Boolean).join('; '));
   return { ok: true, recarregar: true };
 }
 
@@ -370,14 +373,17 @@ function doseEsporadica_(u, dados) {
   if (comum.erro) return { ok: false, erro: comum.erro };
   if (!comum.observacao) return { ok: false, erro: 'Escreva o motivo da dose (ex.: febre 38 °C, dor 6/10).' };
   const agoraTxt = Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm');
+  const id = 'ADM-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10);
   inserirLinhas_(tabela_('administracao'), [{
-    id: 'ADM-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10),
+    id: id,
     paciente_id: p.paciente_id, prescricao_id: p.id, horario_id: '', medicamento_id: p.medicamento_id,
     data_hora_prevista: '', data_hora: Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
     dose: p.dose, unidade: p.unidade, status: 'Administrado', responsavel_id: comum.responsavel.id,
     observacao: textoLivre_(comum.observacao), origem: 'Manual',
     registrado_por: u.usuario, registrado_em: agoraTxt, editado_por: u.usuario, editado_em: agoraTxt,
   }]);
+  logRegistro_(u, comum.responsavel, 'dose', id, 'lançou (se necessário)', [remedioDoLog_(p.medicamento_id),
+    'hora: ' + Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'), 'obs: ' + textoLivre_(comum.observacao)].join('; '));
   return { ok: true, recarregar: true };
 }
 
@@ -551,6 +557,11 @@ function gravarRegistro_(u, dados, aba, prefixo, valores) {
   };
   Object.keys(valores).forEach(function (k) { linha[k] = valores[k]; });
   inserirLinhas_(tabela_(aba), [linha]);
+  const tipo = Object.keys(ABA_DO_TIPO).filter(function (k) { return ABA_DO_TIPO[k] === aba; })[0];
+  logRegistro_(u, comum.responsavel, tipo, id, 'lançou', ['hora: ' + linha.data_hora].concat(
+    Object.keys(valores).filter(function (k) { return valores[k] !== '' && valores[k] !== null && valores[k] !== undefined; })
+      .map(function (k) { return k + ': ' + valores[k]; }),
+    linha.observacao ? ['obs: ' + linha.observacao] : []).join('; '));
   return { ok: true, id: id };
 }
 
@@ -830,7 +841,10 @@ function corrigir_(u, dados) {
     editado_em: Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm'),
   });
   Object.keys(campos).forEach(function (c) { if (t.cab.indexOf(c) < 0) delete campos[c]; });   // ex.: sem editado_em
+  const mudancas = mudancasRegistro_(l, campos, tz);
   gravarCampos_(t, l._linha, campos);
+  logRegistro_(u, comum.responsavel, dados.registro, l.id, 'corrigiu',
+    (ehDose ? remedioDoLog_(l.medicamento_id) + '; ' : '') + (mudancas.length ? mudancas.join('; ') : 'sem mudança nos valores'));
   return ehDose ? { ok: true, recarregar: true } : { ok: true, id: l.id };
 }
 
@@ -921,11 +935,11 @@ function escala_(u, dados) {
   const tz = fuso_();
   const agora = new Date();
   const hoje = chaveDiaDe_(agora, tz);
-  if (cache.get('agenda_gerada') !== hoje) {
+  if (cache.get('agenda_gerada') !== hoje + '|' + VERSAO) {   // versão nova refaz a agenda do dia
     const trava = LockService.getScriptLock();
     trava.waitLock(20000);
     try { gerarAgenda_(u); } finally { trava.releaseLock(); }
-    cache.put('agenda_gerada', hoje, 6 * 3600);
+    cache.put('agenda_gerada', hoje + '|' + VERSAO, 6 * 3600);
   }
 
   const equipe = tabela_('equipe').linhas;
@@ -1538,6 +1552,7 @@ function aplicarAcesso_(u, pa, equipeId, v) {
 
 const ABAS_AUTOMATICAS_ = {
   log_cadastros: ['id', 'data_hora', 'usuario', 'tabela', 'registro_id', 'acao', 'detalhe'],
+  log_registros: ['id', 'data_hora', 'usuario', 'responsavel', 'registro', 'registro_id', 'acao', 'detalhe'],
   unidade_concentracao: ['id', 'nome', 'ativo'],
   unidade_apresentacao: ['id', 'nome', 'ativo'],
   forma_farmaceutica: ['id', 'nome', 'ativo'],
@@ -1566,15 +1581,16 @@ const SEMENTES_ = {
 /** Cria as abas de listas que faltarem (confere a cada 6 h; a marca fica no cache). */
 function garantirListas_() {
   const cache = CacheService.getScriptCache();
-  if (cache.get('estrutura_0.17')) return;
+  if (cache.get('estrutura_0.20')) return;
   Object.keys(SEMENTES_).forEach(function (nome) { abaAutomatica_(nome); });
   COLUNAS_NOVAS_.forEach(function (c) { garantirColuna_(c[0], c[1], c[2]); });
-  cache.put('estrutura_0.17', '1', 6 * 3600);
+  cache.put('estrutura_0.20', '1', 6 * 3600);
 }
 
 /** Colunas que entraram depois em abas que já existiam: [aba, coluna nova, coluna de onde vem o valor inicial (ou nada)]. */
 const COLUNAS_NOVAS_ = [['medicamento', 'principio_ativo', 'nome'],
-  ['evacuacao', 'local'], ['evacuacao', 'massagem'], ['evacuacao', 'gases']];   // 0.17.0: linhas antigas ficam vazias
+  ['evacuacao', 'local'], ['evacuacao', 'massagem'], ['evacuacao', 'gases'],   // 0.17.0: linhas antigas ficam vazias
+  ['sinais_vitais', 'editado_em'], ['hidrico', 'editado_em'], ['evacuacao', 'editado_em']];   // 0.20.0: quando corrigiu
 
 /** Acrescenta a coluna no fim do cabeçalho, se faltar, e preenche as linhas que já existem com o valor da outra coluna. */
 function garantirColuna_(nome, coluna, copiarDe) {
@@ -1651,6 +1667,51 @@ function logCadastro_(quem, tabela, registroId, acao, detalhe) {
   } catch (err) {
     console.error('log_cadastros: ' + err);
   }
+}
+
+/**
+ * Log de registro (0.20.0, D18): cada lançamento e cada correção de sinais, hídrico, evacuação e doses — quem
+ * (login e responsável), o quê e, na correção, o valor de antes → depois. A linha do registro só guarda o último
+ * estado; o log guarda o caminho. Falha no log não desfaz o registro.
+ */
+const NOME_DO_REGISTRO_ = { dose: 'Dose', sinais: 'Sinais vitais', hidrico: 'Hídrico', evacuacao: 'Evacuação' };
+
+function logRegistro_(u, responsavel, tipo, registroId, acao, detalhe) {
+  try {
+    acrescentarLinha_('log_registros', {
+      id: 'LOG-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10),
+      data_hora: "'" + Utilities.formatDate(new Date(), fuso_(), 'dd/MM/yyyy HH:mm:ss'),
+      usuario: u.usuario, responsavel: responsavel ? responsavel.nome : '', registro: NOME_DO_REGISTRO_[tipo] || tipo,
+      registro_id: registroId, acao: acao, detalhe: textoLivre_(String(detalhe || '').slice(0, 2000)),
+    });
+  } catch (err) {
+    console.error('log_registros: ' + err);
+  }
+}
+
+/** Nome do remédio para o log ("Losartana 50 mg"; o id se não achar). */
+function remedioDoLog_(medicamentoId) {
+  const m = indexar_(tabela_('medicamento').linhas)[medicamentoId];
+  return m ? nomeRemedio_(m) : medicamentoId || '';
+}
+
+/** "campo: antes → depois" do que a correção muda (hora comparada pelo minuto; número pelo valor; responsável pelo nome). */
+function mudancasRegistro_(antigo, campos, tz) {
+  const equipe = indexar_(tabela_('equipe').linhas);
+  const texto = function (k, v) {
+    v = v === undefined || v === null ? '' : String(v).trim();
+    if (k === 'responsavel_id') return equipe[v] ? equipe[v].nome : v;
+    if (k === 'data_hora') { const d = lerData_(v, tz); return d ? Utilities.formatDate(d, tz, 'dd/MM/yyyy HH:mm') : v; }
+    if (/^-?\d+([.,]\d+)?$/.test(v)) return String(Number(v.replace(',', '.'))).replace('.', ',');
+    return v;
+  };
+  const rotulo = { data_hora: 'hora', responsavel_id: 'responsável', observacao: 'obs', status: 'situação' };
+  return Object.keys(campos).filter(function (k) { return k !== 'editado_por' && k !== 'editado_em'; })
+    .map(function (k) {
+      const a = texto(k, antigo[k]);
+      const b = texto(k, campos[k]);
+      return a === b ? '' : (rotulo[k] || k) + ': ' + (a || '(vazio)') + ' → ' + (b || '(vazio)');
+    }).filter(Boolean);
 }
 
 /** "Rótulo: valor; …" dos campos preenchidos (para o log de um cadastro novo). */
