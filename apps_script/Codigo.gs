@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.21.0';
+const VERSAO = '0.22.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -894,7 +894,9 @@ const MEDIAS_MOVEIS = [3, 5, 7, 10];
 /**
  * Evacuações de um paciente para a tela Relatórios: o período pedido (dados.dias: 14, 30 ou 90) e mais 9 dias antes,
  * para a média móvel de 10 dias do primeiro dia. As contas (fezes por dia, médias, gases) são feitas no aparelho.
- * Todos os perfis veem. Devolve { hoje, inicio (1º registro do paciente), eventos: [{ data_hora, bristol, quantidade, gases }] }.
+ * Todos os perfis veem. Devolve { hoje, inicio (1º registro do paciente), eventos: [{ data_hora, bristol, quantidade, gases }],
+ * ultima_fezes, ultimos_gases } — os dois últimos: o episódio mais recente ANTES de hoje (cards "dias sem…", 0.22.0),
+ * procurado em todo o histórico, não só no período.
  */
 function relatorioEvacuacao_(u, dados) {
   const tz = fuso_();
@@ -905,14 +907,18 @@ function relatorioEvacuacao_(u, dados) {
   const hoje = chaveDiaDe_(agora, tz);
   const desde = chaveDiaDe_(new Date(agora.getTime() - (dias - 1 + Math.max.apply(null, MEDIAS_MOVEIS) - 1) * 864e5), tz);
   const resposta = { ok: true, paciente_id: paciente ? paciente.id : '', dias: dias,
-    hoje: Utilities.formatDate(agora, tz, 'yyyy-MM-dd'), inicio: '', eventos: [] };
+    hoje: Utilities.formatDate(agora, tz, 'yyyy-MM-dd'), inicio: '', eventos: [], ultima_fezes: '', ultimos_gases: '' };
   if (!paciente) return resposta;
-  let primeiro = null;
+  let primeiro = null, ultFezes = null, ultGases = null;
   tabela_('evacuacao').linhas.forEach(function (e) {
     const quando = e.paciente_id === paciente.id && lerData_(e.data_hora, tz);
     if (!quando) return;
     if (!primeiro || quando < primeiro) primeiro = quando;
     const chave = chaveDiaDe_(quando, tz);
+    if (chave < hoje) {   // hoje ainda está acontecendo: não entra nos cards
+      if ((numero_(e.bristol) || numero_(e.quantidade)) && (!ultFezes || quando > ultFezes)) ultFezes = quando;
+      if (String(e.gases || '').trim() && (!ultGases || quando > ultGases)) ultGases = quando;
+    }
     if (chave < desde || chave > hoje) return;
     resposta.eventos.push({
       data_hora: Utilities.formatDate(quando, tz, "yyyy-MM-dd'T'HH:mm"),
@@ -920,6 +926,8 @@ function relatorioEvacuacao_(u, dados) {
     });
   });
   if (primeiro) resposta.inicio = Utilities.formatDate(primeiro, tz, 'yyyy-MM-dd');
+  if (ultFezes) resposta.ultima_fezes = Utilities.formatDate(ultFezes, tz, "yyyy-MM-dd'T'HH:mm");
+  if (ultGases) resposta.ultimos_gases = Utilities.formatDate(ultGases, tz, "yyyy-MM-dd'T'HH:mm");
   resposta.eventos.sort(function (a, b) { return a.data_hora < b.data_hora ? -1 : a.data_hora > b.data_hora ? 1 : 0; });
   return resposta;
 }

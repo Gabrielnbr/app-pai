@@ -213,16 +213,18 @@ const DESENHAR = {
 // em vez de sair do app, e a fila de envio e os dados em memória continuam (não recarrega nada).
 const ENDERECO = {
   'tela-hoje': 'hoje', 'tela-registrar': 'registrar', 'tela-historico': 'historico',
-  'tela-escala': 'escala', 'tela-cadastros': 'cadastros', 'tela-envios': 'envios', 'tela-relatorios': 'graficos',
+  'tela-escala': 'escala', 'tela-cadastros': 'cadastros', 'tela-envios': 'envios', 'tela-relatorios': 'relatorio',
 };
-const telaDoEndereco = () => Object.keys(ENDERECO).find((t) => location.hash === '#' + ENDERECO[t]);
+const telaDoEndereco = () => (location.hash === '#graficos' ? 'tela-relatorios'   // nome até a 0.21.0
+  : Object.keys(ENDERECO).find((t) => location.hash === '#' + ENDERECO[t]));
 
 function mostrarTela(id) {
   if (id === 'tela-cadastros' && !ehAdmin()) id = 'tela-hoje';
   telaAtual = id;
   for (const t of document.querySelectorAll('main > section')) t.hidden = t.id !== id;
-  for (const b of document.querySelectorAll('#menu button')) b.classList.toggle('ativo', b.dataset.tela === id);
+  for (const b of document.querySelectorAll('#menu button, #dlg-menu [data-tela]')) b.classList.toggle('ativo', b.dataset.tela === id);
   $('menu').hidden = false;
+  $('btn-menu').hidden = false;
   document.querySelector('main').classList.toggle('largo', id === 'tela-cadastros');   // cartões lado a lado
   document.querySelector('main').classList.toggle('medio', id === 'tela-relatorios');  // gráficos mais largos
   if (location.hash !== '#' + ENDERECO[id]) history.replaceState(history.state, '', '#' + ENDERECO[id]);
@@ -290,6 +292,25 @@ window.addEventListener('popstate', () => {
 for (const b of document.querySelectorAll('#menu button')) {
   b.addEventListener('click', () => irPara(b.dataset.tela));
 }
+
+// Menu lateral (0.22.0): abre por cima ("camada": o voltar do aparelho fecha); escolher uma tela fecha e vai.
+let fecharMenu = null;
+function abrirMenu() {
+  $('gaveta-quem').textContent = estado && estado.usuario ? estado.usuario.nome : '';
+  fecharMenu = abrirCamada(() => { if ($('dlg-menu').open) $('dlg-menu').close(); });
+  $('dlg-menu').showModal();
+}
+$('btn-menu').addEventListener('click', abrirMenu);
+$('gaveta-fechar').addEventListener('click', () => fecharMenu && fecharMenu());
+$('dlg-menu').addEventListener('cancel', (ev) => { ev.preventDefault(); if (fecharMenu) fecharMenu(); });   // Esc
+$('dlg-menu').addEventListener('click', (ev) => { if (ev.target === $('dlg-menu') && fecharMenu) fecharMenu(); });   // fora
+for (const b of document.querySelectorAll('#dlg-menu [data-tela]')) {
+  b.addEventListener('click', () => {
+    if (b.dataset.tela === telaAtual) return fecharMenu();   // já está nela: só fecha
+    $('dlg-menu').close();          // a camada do menu dá lugar ao endereço da tela (como num formulário)
+    irPara(b.dataset.tela);
+  });
+}
 $('conexao').addEventListener('click', () => irPara('tela-envios'));
 
 // ---------------------------------------------------------------- login
@@ -304,6 +325,8 @@ function mostrarLogin(mensagem = '', aviso = '') {
   camadaAberta = null;
   $('quem').hidden = true;
   $('menu').hidden = true;
+  $('btn-menu').hidden = true;
+  if ($('dlg-menu').open) $('dlg-menu').close();
   $('login-erro').textContent = mensagem;
   $('login-aviso').textContent = aviso;
   mostrarSo('tela-login');
@@ -374,7 +397,7 @@ $('form-senha').addEventListener('submit', async (ev) => {
 function mostrarUsuario(u) {
   $('quem-nome').textContent = u.nome;
   $('quem').hidden = false;
-  for (const b of document.querySelectorAll('#menu [data-admin]')) b.hidden = u.perfil !== 'admin';
+  for (const b of document.querySelectorAll('#menu [data-admin], #dlg-menu [data-admin]')) b.hidden = u.perfil !== 'admin';
   atualizarIndicador();
 }
 
@@ -2072,9 +2095,26 @@ function contasEvacuacao(r) {
   const linhas = sequencia(primeiro).map((k) => ({ dia: k, ...dia(k), medias: MEDIAS.map((n) => media(k, n)) }));
   const gases10 = sequencia(desde(10)).map((k) => ({ dia: k, ...dia(k) }));
   const bristol = r.eventos.filter((e) => e.bristol && e.data_hora.slice(0, 10) >= primeiro);
-  const total = (lista, campo) => lista.reduce((s, d) => s + d[campo], 0);
-  return { linhas, gases10, bristol, primeiro, diasDeRegistro: linhas.length,
-    gasesTotal: total(gases10, 'gases'), gasesPor: Object.fromEntries(INTENSIDADES.map((i) => [i, total(gases10, i)])) };
+  return { linhas, gases10, bristol, primeiro, diasDeRegistro: linhas.length };
+}
+
+/**
+ * Cards "dias sem…" (0.22.0): dias completos seguidos, de ontem para trás, sem o evento. Hoje ainda está acontecendo
+ * e não entra (o servidor manda o último episódio de antes de hoje). Último foi ontem = 0.
+ */
+function diasSem(ultimo, hoje) {
+  if (!ultimo) return null;
+  const dias = Math.round((Date.parse(hoje + 'T12:00Z') - Date.parse(ultimo.slice(0, 10) + 'T12:00Z')) / 864e5) - 1;
+  return Math.max(0, dias);
+}
+
+function cardDiasSem(titulo, ultimo, hoje, oQue) {
+  const n = diasSem(ultimo, hoje);
+  return el('div', { class: 'cartao destaque-numero' },
+    el('span', { class: 'nota' }, titulo),
+    el('strong', {}, n === null ? '—' : String(n)),
+    el('span', { class: 'nota' }, n === null ? `Nenhum registro de ${oQue} antes de hoje.`
+      : `${n === 1 ? 'dia' : 'dias'} · último: ${diaMes(ultimo)} às ${ultimo.slice(11, 16)}`));
 }
 
 /** Cores dos gráficos: categóricas validadas (claro/escuro) para as médias; escala de um azul para a intensidade. */
@@ -2114,7 +2154,8 @@ function desenharGraficos() {
   graficos.splice(0).forEach((g) => g.destroy());
   const r = relatorio && relatorio.r;
   const topo = [
-    el('h2', { class: 'titulo-secao' }, 'Evacuação'),
+    el('h2', {}, 'Relatório'),
+    el('h3', { class: 'titulo-secao' }, 'Evacuação'),
     el('div', { class: 'chips' }, [14, 30, 90].map((n) => el('button', {
       type: 'button', class: 'chip' + (n === diasRel ? ' ativo' : ''),
       onclick: () => { diasRel = n; avisar('Buscando…', 2); desenharGraficos(); carregarRelatorio(); },
@@ -2136,12 +2177,12 @@ function desenharGraficos() {
         l.medias.map((m) => el('td', {}, m === null ? '—' : String(m)))))))));
 
   preencher(tela, topo,
-    el('p', { class: 'nota' }, `Atualizado às ${horaDe(relatorio.quando)}. Hoje ainda está em andamento. `,
+    el('p', { class: 'nota' }, `Atualizado às ${horaDe(relatorio.quando)}. `,
       el('button', { class: 'btn-link', type: 'button', onclick: () => { avisar('Atualizando…', 2); carregarRelatorio(); } }, 'Atualizar')),
-    el('div', { class: 'cartao destaque-numero' },
-      el('span', { class: 'nota' }, 'Episódios com gases nos últimos 10 dias'),
-      el('strong', {}, String(c.gasesTotal)),
-      el('span', { class: 'nota' }, INTENSIDADES.map((i) => `${i} ${c.gasesPor[i]}`).join(' · '))),
+    el('div', { class: 'cards-dias' },
+      cardDiasSem('Dias sem evacuar', r.ultima_fezes, r.hoje, 'evacuação com fezes'),
+      cardDiasSem('Dias sem gases', r.ultimos_gases, r.hoje, 'gases')),
+    el('p', { class: 'nota nota-cards' }, 'Contam só dias completos, até ontem: hoje ainda está acontecendo. Nos gráficos, hoje aparece.'),
     el('section', { class: 'cartao cartao-grafico' },
       el('h3', {}, 'Fezes por dia e médias móveis'),
       el('p', { class: 'nota' }, 'Colunas: gramas no dia. Linhas: média dos últimos 3, 5, 7 e 10 dias (dia sem evacuação conta 0).'

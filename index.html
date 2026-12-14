@@ -5,11 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>Saúde do Pai</title>
-  <link rel="stylesheet" href="estilo.css?v=0.21.0">
+  <link rel="stylesheet" href="estilo.css?v=0.22.0">
 </head>
 <body>
   <header class="topo">
-    <h1>Saúde do Pai</h1>
+    <div class="topo-esq">
+      <button id="btn-menu" class="btn-menu" type="button" aria-label="Abrir o menu" hidden>☰</button>
+      <h1>Saúde do Pai</h1>
+    </div>
     <div id="quem" class="quem" hidden>
       <button id="conexao" class="conexao" type="button" title="Envios e conexão"></button>
       <span id="quem-nome" class="quem-nome"></span>
@@ -87,8 +90,6 @@
     <button type="button" data-tela="tela-hoje"><span>💊</span>Hoje</button>
     <button type="button" data-tela="tela-registrar"><span>✍️</span>Registrar</button>
     <button type="button" data-tela="tela-historico"><span>📋</span>Histórico</button>
-    <button type="button" data-tela="tela-escala"><span>📅</span>Escala</button>
-    <button type="button" data-tela="tela-relatorios"><span>📈</span>Gráficos</button>
     <button type="button" data-tela="tela-cadastros" data-admin><span>⚙️</span>Cadastros</button>
   </nav>
 
@@ -126,6 +127,24 @@
     </form>
   </dialog>
 
+  <!-- Menu lateral (0.22.0): todas as telas; o menu de baixo fica só com as mais usadas -->
+  <dialog id="dlg-menu" class="gaveta" aria-label="Menu">
+    <div class="gaveta-topo">
+      <strong>Saúde do Pai</strong>
+      <button id="gaveta-fechar" class="btn-link" type="button" aria-label="Fechar o menu">✕</button>
+    </div>
+    <p id="gaveta-quem" class="nota"></p>
+    <nav class="gaveta-itens">
+      <button type="button" data-tela="tela-hoje"><span>💊</span>Hoje</button>
+      <button type="button" data-tela="tela-registrar"><span>✍️</span>Registrar</button>
+      <button type="button" data-tela="tela-historico"><span>📋</span>Histórico</button>
+      <button type="button" data-tela="tela-escala"><span>📅</span>Escala</button>
+      <button type="button" data-tela="tela-relatorios"><span>📈</span>Relatório</button>
+      <button type="button" data-tela="tela-cadastros" data-admin><span>⚙️</span>Cadastros</button>
+      <button type="button" data-tela="tela-envios"><span>📤</span>Envios e conexão</button>
+    </nav>
+  </dialog>
+
   <!-- Pergunta sim/não (no lugar do confirm() do navegador): afirmativa verde, negativa vermelha -->
   <dialog id="dlg-pergunta">
     <form method="dialog">
@@ -140,6 +159,6 @@
 
   <div id="aviso" class="aviso" hidden></div>
 
-  <script src="app.js?v=0.21.0"></script>
+  <script src="app.js?v=0.22.0"></script>
 </body>
 </html>
