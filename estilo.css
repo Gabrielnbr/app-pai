@@ -363,3 +363,22 @@ input[type="search"]::placeholder { color: #5b6670; opacity: 1; }
 .cad-cartao dd { margin: 0; }
 .cad-acoes { display: flex; justify-content: space-between; margin-top: auto; border-top: 1px solid var(--borda); padding-top: 4px; }
 .btn-link.perigo { color: var(--erro); }
+
+/* ---------------------------------------------------------------- Gráficos (0.21.0) */
+main.medio { max-width: 880px; }
+.cartao-grafico { margin-bottom: 14px; padding: 16px; }
+.cartao-grafico h3 { margin: 0 0 4px; font-size: 1.05rem; }
+.cartao-grafico .nota { margin: 0 0 10px; font-size: 0.88rem; }
+.grafico { position: relative; height: 300px; }
+.destaque-numero { display: grid; gap: 2px; margin-bottom: 14px; padding: 14px 16px; }
+.destaque-numero strong { font-size: 2.2rem; line-height: 1.1; }
+.tabela-rel summary { cursor: pointer; font-weight: 600; }
+.tabela-rel .rolagem { overflow-x: auto; margin-top: 10px; }
+.tabela-rel table { border-collapse: collapse; width: 100%; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.tabela-rel th, .tabela-rel td { padding: 6px 8px; border-bottom: 1px solid var(--borda); text-align: right; white-space: nowrap; }
+.tabela-rel th:first-child, .tabela-rel td:first-child { text-align: left; }
+.tabela-rel th { color: var(--suave); font-weight: 600; }
+.btn-apagar { margin-top: 12px; }
+@media (max-width: 480px) { .grafico { height: 260px; } .menu button { font-size: 0.72rem; } }
+#dlg-pergunta.perigo .btn-sim { background: #c62828; }
+#dlg-pergunta.perigo .btn-nao { background: var(--cartao); color: var(--texto); border: 1px solid var(--borda); }

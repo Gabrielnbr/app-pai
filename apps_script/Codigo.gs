@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.20.0';
+const VERSAO = '0.21.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -108,6 +108,8 @@ const ACOES_ = {
   registrar_evacuacao: registrarEvacuacao_,
   historico: historico_,
   corrigir: corrigir_,
+  apagar: apagar_,
+  relatorio_evacuacao: relatorioEvacuacao_,
   escala: escala_,
   escala_novo: escalaNovo_,
   escala_trocar: escalaTrocar_,
@@ -119,7 +121,7 @@ const ACOES_ = {
 
 /** Ações que gravam: rodam uma de cada vez (trava) e no máximo uma vez por `uid`. */
 const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao',
-  'corrigir', 'escala_novo', 'escala_trocar', 'escala_cancelar', 'cadastro_salvar', 'cadastro_ativo'];
+  'corrigir', 'apagar', 'escala_novo', 'escala_trocar', 'escala_cancelar', 'cadastro_salvar', 'cadastro_ativo'];
 
 /**
  * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
@@ -535,7 +537,7 @@ function registrarTipo_(u, dados, tipo) {
   return gravarRegistro_(u, dados, ABA_DO_TIPO[tipo], PREFIXO_DO_TIPO[tipo], c.valores);
 }
 
-/** Parte comum: permissão, paciente, responsável, hora e log. Nada é apagado; correção vem depois (Histórico). */
+/** Parte comum: permissão, paciente, responsável, hora e log. Correção vem depois (Histórico); só o admin apaga (D21). */
 function gravarRegistro_(u, dados, aba, prefixo, valores) {
   if (semPermissao_(u)) return semPermissao_(u);
   const pacientes = tabela_('paciente').linhas.filter(function (p) { return ativo_(p.ativo); });
@@ -846,6 +848,80 @@ function corrigir_(u, dados) {
   logRegistro_(u, comum.responsavel, dados.registro, l.id, 'corrigiu',
     (ehDose ? remedioDoLog_(l.medicamento_id) + '; ' : '') + (mudancas.length ? mudancas.join('; ') : 'sem mudança nos valores'));
   return ehDose ? { ok: true, recarregar: true } : { ok: true, id: l.id };
+}
+
+/**
+ * Apaga um registro (D21, 0.21.0): só o admin, pelo Histórico. Vale para sinais, hídrico, evacuação e dose
+ * esporádica; a dose do horário não se apaga (o app a recriaria) — corrige-se a situação. Antes de tirar a linha,
+ * o log_registros guarda a linha inteira ("apagou"), para dar para refazer à mão.
+ * dados: { registro: dose|sinais|hidrico|evacuacao, id }
+ */
+function apagar_(u, dados) {
+  if (u.perfil !== 'admin') return { ok: false, erro: 'Só o admin apaga registros.' };
+  const nomeAba = ABA_DO_TIPO[dados.registro];
+  if (!nomeAba) return { ok: false, erro: 'Tipo de registro inválido.' };
+  const t = tabela_(nomeAba);
+  const l = t.linhas.filter(function (x) { return x.id === dados.id; })[0];
+  if (!l) return { ok: false, erro: 'Registro não encontrado (já foi apagado?).' };
+  const ehDose = dados.registro === 'dose';
+  if (ehDose && (l.horario_id || l.status === 'Pendente')) {
+    return { ok: false, erro: 'Dose do horário não se apaga: corrija a situação dela.' };
+  }
+  // A linha ainda é a mesma? (alguém pode ter mexido na planilha à mão desde a leitura)
+  const colId = t.cab.indexOf('id') + 1;
+  if (String(t.aba.getRange(l._linha, colId).getValue()).trim() !== l.id) {
+    return { ok: false, erro: 'A planilha mudou durante o pedido. Atualize e tente de novo.' };
+  }
+  const tz = fuso_();
+  const quando = lerData_(l.data_hora, tz);
+  const copia = t.cab.filter(function (c) { return c && c !== 'id' && l[c] !== undefined && l[c] !== ''; })
+    .map(function (c) { return c + ': ' + l[c]; }).join('; ');
+  const responsavel = indexar_(tabela_('equipe').linhas)[l.responsavel_id];
+  // Primeiro o log (se a exclusão falhar, sobra um log a mais; nunca uma linha sumida sem cópia).
+  logRegistro_(u, responsavel, dados.registro, l.id, 'apagou',
+    (ehDose ? remedioDoLog_(l.medicamento_id) + '; ' : '') + copia);
+  t.aba.deleteRow(l._linha);
+  esquecerAba_(nomeAba);
+  return ehDose ? { ok: true, recarregar: true }
+    : { ok: true, id: l.id, quando: quando ? Utilities.formatDate(quando, tz, 'dd/MM/yyyy HH:mm') : '' };
+}
+
+// ---------------------------------------------------------------- Relatórios (0.21.0)
+
+const RELATORIO_DIAS = [14, 30, 90];
+const MEDIAS_MOVEIS = [3, 5, 7, 10];
+
+/**
+ * Evacuações de um paciente para a tela Relatórios: o período pedido (dados.dias: 14, 30 ou 90) e mais 9 dias antes,
+ * para a média móvel de 10 dias do primeiro dia. As contas (fezes por dia, médias, gases) são feitas no aparelho.
+ * Todos os perfis veem. Devolve { hoje, inicio (1º registro do paciente), eventos: [{ data_hora, bristol, quantidade, gases }] }.
+ */
+function relatorioEvacuacao_(u, dados) {
+  const tz = fuso_();
+  const agora = new Date();
+  const pacientes = tabela_('paciente').linhas.filter(function (p) { return ativo_(p.ativo); });
+  const paciente = pacientes.filter(function (p) { return p.id === dados.paciente_id; })[0] || pacientes[0];
+  const dias = RELATORIO_DIAS.indexOf(Number(dados.dias)) >= 0 ? Number(dados.dias) : 30;
+  const hoje = chaveDiaDe_(agora, tz);
+  const desde = chaveDiaDe_(new Date(agora.getTime() - (dias - 1 + Math.max.apply(null, MEDIAS_MOVEIS) - 1) * 864e5), tz);
+  const resposta = { ok: true, paciente_id: paciente ? paciente.id : '', dias: dias,
+    hoje: Utilities.formatDate(agora, tz, 'yyyy-MM-dd'), inicio: '', eventos: [] };
+  if (!paciente) return resposta;
+  let primeiro = null;
+  tabela_('evacuacao').linhas.forEach(function (e) {
+    const quando = e.paciente_id === paciente.id && lerData_(e.data_hora, tz);
+    if (!quando) return;
+    if (!primeiro || quando < primeiro) primeiro = quando;
+    const chave = chaveDiaDe_(quando, tz);
+    if (chave < desde || chave > hoje) return;
+    resposta.eventos.push({
+      data_hora: Utilities.formatDate(quando, tz, "yyyy-MM-dd'T'HH:mm"),
+      bristol: numero_(e.bristol), quantidade: numero_(e.quantidade), gases: e.gases || '',
+    });
+  });
+  if (primeiro) resposta.inicio = Utilities.formatDate(primeiro, tz, 'yyyy-MM-dd');
+  resposta.eventos.sort(function (a, b) { return a.data_hora < b.data_hora ? -1 : a.data_hora > b.data_hora ? 1 : 0; });
+  return resposta;
 }
 
 // ---------------------------------------------------------------- Escala (modelo v3, D7–D10)

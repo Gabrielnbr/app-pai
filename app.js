@@ -13,6 +13,7 @@ const CH_FILA = 'saudepai.fila';
 const CH_RECUSADOS = 'saudepai.recusados';
 const CH_HISTORICO = 'saudepai.historico';
 const CH_ESCALA = 'saudepai.escala';
+const CH_RELATORIO = 'saudepai.relatorio';
 
 const $ = (id) => document.getElementById(id);
 
@@ -136,7 +137,8 @@ async function processarFila() {
   if (recarregar) carregarHoje(true);
   else if (ultimaTela) receberHoje(ultimaTela);
   // Histórico e Escala abertos: relê depois que algo chegou à planilha; senão só redesenha (contagem de pendentes).
-  const reler = { 'tela-historico': [carregarHistorico, desenharHistorico], 'tela-escala': [carregarEscala, desenharEscala] }[telaAtual];
+  const reler = { 'tela-historico': [carregarHistorico, desenharHistorico], 'tela-escala': [carregarEscala, desenharEscala],
+    'tela-relatorios': [carregarRelatorio, () => {}] }[telaAtual];
   if (reler && (chegou || recarregar)) reler[0]();
   else if (reler && !$(telaAtual).querySelector('form')) reler[1]();
 }
@@ -203,6 +205,7 @@ const DESENHAR = {
   'tela-historico': () => { desenharHistorico(); carregarHistorico(); },   // mostra o guardado e atualiza por trás
   'tela-escala': () => { desenharEscala(); carregarEscala(); },
   'tela-cadastros': () => { desenharCadastros(); carregarCadastros(); },
+  'tela-relatorios': () => { desenharGraficos(); carregarRelatorio(); },
   'tela-envios': () => desenharEnvios(),
 };
 
@@ -210,7 +213,7 @@ const DESENHAR = {
 // em vez de sair do app, e a fila de envio e os dados em memória continuam (não recarrega nada).
 const ENDERECO = {
   'tela-hoje': 'hoje', 'tela-registrar': 'registrar', 'tela-historico': 'historico',
-  'tela-escala': 'escala', 'tela-cadastros': 'cadastros', 'tela-envios': 'envios',
+  'tela-escala': 'escala', 'tela-cadastros': 'cadastros', 'tela-envios': 'envios', 'tela-relatorios': 'graficos',
 };
 const telaDoEndereco = () => Object.keys(ENDERECO).find((t) => location.hash === '#' + ENDERECO[t]);
 
@@ -221,6 +224,7 @@ function mostrarTela(id) {
   for (const b of document.querySelectorAll('#menu button')) b.classList.toggle('ativo', b.dataset.tela === id);
   $('menu').hidden = false;
   document.querySelector('main').classList.toggle('largo', id === 'tela-cadastros');   // cartões lado a lado
+  document.querySelector('main').classList.toggle('medio', id === 'tela-relatorios');  // gráficos mais largos
   if (location.hash !== '#' + ENDERECO[id]) history.replaceState(history.state, '', '#' + ENDERECO[id]);
   if (DESENHAR[id]) DESENHAR[id]();
   window.scrollTo(0, 0);
@@ -249,8 +253,9 @@ let camadaAberta = null;
  * Pergunta sim/não numa janela do app (no lugar do confirm() do navegador, que não dá para colorir).
  * Devolve uma promessa: true = sim. Esc, o "voltar" do aparelho ou o botão vermelho = não.
  */
-function perguntar({ titulo, texto, sim = 'Confirmar', nao = 'Cancelar' }) {
+function perguntar({ titulo, texto, sim = 'Confirmar', nao = 'Cancelar', perigo = false }) {
   const dlg = $('dlg-pergunta');
+  dlg.classList.toggle('perigo', perigo);   // apagar: o "sim" fica vermelho e o "não" neutro
   $('pergunta-titulo').textContent = titulo;
   $('pergunta-texto').textContent = texto || '';
   $('pergunta-sim').textContent = sim;
@@ -409,7 +414,8 @@ $('btn-sair').addEventListener('click', async () => {
     sim: 'Sair mesmo assim', nao: 'Ficar',
   }))) return;
   try { await chamar('sair'); } catch (e) { /* sai do aparelho mesmo sem internet */ }
-  for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO, CH_ESCALA]) gravarJson(ch, null);
+  for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO, CH_ESCALA, CH_RELATORIO]) gravarJson(ch, null);
+  relatorio = null;
   escalaDados = null;
   estado = null;
   historico = null;
@@ -792,7 +798,8 @@ function formulario(spec, aoVoltar, inicial = null) {
     el('p', { class: 'erro', role: 'alert' }),
     podeSalvar ? el('button', { class: 'btn-grande', type: 'submit' }, 'Salvar') : null,
     !podeSalvar ? el('p', { class: 'nota centro-texto' }, 'Seu perfil só pode ver.') : null,
-    !grava ? el('p', { class: 'nota centro-texto' }, 'Molde para revisar os campos — ainda não grava.') : null);
+    !grava ? el('p', { class: 'nota centro-texto' }, 'Molde para revisar os campos — ainda não grava.') : null,
+    spec.extra ? spec.extra(voltar) : null);
   // Partes com "se": só aparecem com a marca ligada (ex.: Bristol só com Fezes); escondidas não vão no envio.
   const mostrarPartes = () => form.querySelectorAll('[data-se]').forEach((x) => {
     const m = form.elements[x.dataset.se];
@@ -1662,7 +1669,8 @@ function linhaHist(i, comData = false) {
     titulo = textoEvacuacao(i.valores);
   }
   const corrigindo = fila().some((f) => f.acao === 'corrigir' && f.dados.id === i.id);
-  const pode = i.pode_corrigir && estado.pode_registrar && !corrigindo;
+  const apagando = fila().some((f) => f.acao === 'apagar' && f.dados.id === i.id);
+  const pode = i.pode_corrigir && estado.pode_registrar && !corrigindo && !apagando;
   return el(pode ? 'button' : 'div', {
     class: 'linha-hist' + (pode ? ' corrigivel' : ''), type: pode ? 'button' : null,
     onclick: pode ? () => abrirCorrecao(i) : null,
@@ -1674,7 +1682,8 @@ function linhaHist(i, comData = false) {
     i.responsavel ? el('span', { class: 'nota' }, i.responsavel) : null,
     comData && i.registrado_em ? el('span', { class: 'nota' }, `Lançado ${i.registrado_em}`) : null,
     i.observacao ? el('span', { class: 'nota' }, '“' + i.observacao + '”') : null,
-    corrigindo ? el('span', { class: 'etiqueta-envio' }, '⬆ correção a caminho') : null),
+    corrigindo ? el('span', { class: 'etiqueta-envio' }, '⬆ correção a caminho') : null,
+    apagando ? el('span', { class: 'etiqueta-envio' }, '⬆ exclusão a caminho') : null),
   el('span', { class: 'lapis', 'aria-hidden': 'true' }, pode ? '✎' : ''));
 }
 
@@ -1702,7 +1711,8 @@ function abrirCorrecao(i) {
     acao: 'corrigir',
     nota: `Lançado por ${i.registrado_por} em ${i.registrado_em}`
       + (i.editado_por && i.editado_por !== i.registrado_por ? ` · última edição: ${i.editado_por}` : '')
-      + '. Nada é apagado: a linha é corrigida e fica guardado quem corrigiu.',
+      + '. A linha é corrigida e fica guardado quem corrigiu.'
+      + (ehAdmin() && (i.registro !== 'dose' || i.esporadica) ? ' Lançamento errado ou repetido: apague no botão vermelho, no fim.' : ''),
     campos: base.campos.filter((c) => c.tipo !== 'paciente')
       .map((c) => (typeof c.opcoes === 'function' ? { ...c, opcoes: c.opcoes(original[c.nome]) } : c))
       // fora o admin, o responsável de um registro não muda na correção
@@ -1721,6 +1731,19 @@ function abrirCorrecao(i) {
       avisar('Correção enviada ✓', 2);
       voltar();
     },
+    // D21: o admin apaga (sinais, hídrico, evacuação, dose esporádica). A dose do horário só se corrige.
+    extra: ehAdmin() && (i.registro !== 'dose' || i.esporadica) ? (voltar) => el('button', {
+      class: 'btn-grande btn-nao btn-apagar', type: 'button', onclick: async () => {
+        const nome = { dose: `Dose esporádica de ${i.remedio}`, sinais: 'Sinais vitais', hidrico: `Hídrico (${i.valores.sentido})`, evacuacao: 'Evacuação' }[i.registro];
+        const desc = `${nome} de ${dataCurta(i)} às ${i.hora}`;
+        if (!(await perguntar({ titulo: 'Apagar este registro?',
+          texto: `${desc}, lançado por ${i.registrado_por}. Ele sai do app, do histórico e dos gráficos. `
+            + 'Uma cópia completa fica guardada na aba log_registros da planilha.',
+          sim: 'Apagar', nao: 'Cancelar', perigo: true }))) return;
+        enfileirar('apagar', { registro: i.registro, id: i.id }, 'Apagar — ' + desc);
+        avisar('Exclusão enviada ✓', 2);
+        voltar();
+      } }, '🗑 Apagar registro') : null,
   };
   preencher($('tela-historico'), formulario(spec, () => desenharHistorico(), original));
   window.scrollTo(0, 0);
@@ -1974,6 +1997,218 @@ function abrirCancelar(p, d) {
       avisar('Cancelamento enviado ✓', 2);
       voltar();
     },
+  });
+}
+
+// ---------------------------------------------------------------- Gráficos: relatório de evacuação (0.21.0)
+
+// Chart.js só é baixado quando a tela abre; versão fixa e conferida (integrity): o navegador recusa outro arquivo.
+const CHARTJS = { src: 'https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.js',
+  integrity: 'sha384-zYPBGXwO4633CABX/5Spf6emCKUJCfoOkhOMYyxMsatqQZPnDblmmOewfjsIVWCM' };
+let carregandoChart = null;
+function carregarChartJs() {
+  if (window.Chart) return Promise.resolve();
+  if (!carregandoChart) {
+    carregandoChart = new Promise((pronto, falhou) => document.head.append(el('script', {
+      src: CHARTJS.src, integrity: CHARTJS.integrity, crossorigin: 'anonymous',
+      onload: pronto, onerror: () => { carregandoChart = null; falhou(new Error('Chart.js')); },
+    })));
+  }
+  return carregandoChart;
+}
+
+let relatorio = lerJson(CH_RELATORIO, null);   // { r, quando }
+let diasRel = (relatorio && relatorio.r.dias) || 30;
+let pedidoRel = 0;
+const graficos = [];
+const MEDIAS = [3, 5, 7, 10];
+const INTENSIDADES = ['Pouco', 'Médio', 'Muito'];
+
+async function carregarRelatorio() {
+  const meu = ++pedidoRel;
+  try {
+    const r = await chamar('relatorio_evacuacao', { dias: diasRel });
+    if (meu !== pedidoRel) return;
+    if (r.ok) {
+      relatorio = { r, quando: Date.now() };
+      gravarJson(CH_RELATORIO, relatorio);
+    } else if (!r.sair) avisar(r.erro, 6);
+  } catch (err) {
+    if (meu === pedidoRel) avisar(relatorio ? 'Sem conexão: mostrando os últimos gráficos guardados.' : 'Sem conexão. Tente de novo.', 5);
+  }
+  if (meu === pedidoRel && telaAtual === 'tela-relatorios') desenharGraficos();
+}
+
+const somaDias = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const diaMes = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+const maior = (a, b) => (a > b ? a : b);
+
+/**
+ * Contas do relatório (dia = 00h–24h). Média móvel de N dias = gramas dos N dias até o dia ÷ N, com dia sem
+ * evacuação = 0; vazia enquanto não há N dias desde o 1º registro. Gases: os últimos 10 dias, por intensidade.
+ */
+function contasEvacuacao(r) {
+  const porDia = {};
+  for (const e of r.eventos) {
+    const k = e.data_hora.slice(0, 10);
+    const d = porDia[k] || (porDia[k] = { g: 0, evac: 0, gases: 0, Pouco: 0, 'Médio': 0, Muito: 0 });
+    if (e.quantidade) d.g += e.quantidade;
+    if (e.bristol) d.evac++;
+    if (e.gases) { d.gases++; if (d[e.gases] !== undefined) d[e.gases]++; }
+  }
+  const nada = { g: 0, evac: 0, gases: 0, Pouco: 0, 'Médio': 0, Muito: 0 };
+  const dia = (k) => porDia[k] || nada;
+  const inicio = r.inicio;
+  const desde = (n) => maior(somaDias(r.hoje, -(n - 1)), inicio);
+  const sequencia = (de) => { const s = []; for (let k = de; k <= r.hoje; k = somaDias(k, 1)) s.push(k); return s; };
+  const media = (k, n) => {
+    const de = somaDias(k, -(n - 1));
+    if (de < inicio) return null;
+    let soma = 0;
+    for (let x = de; x <= k; x = somaDias(x, 1)) soma += dia(x).g;
+    return Math.round(soma / n);
+  };
+  const primeiro = desde(r.dias);
+  const linhas = sequencia(primeiro).map((k) => ({ dia: k, ...dia(k), medias: MEDIAS.map((n) => media(k, n)) }));
+  const gases10 = sequencia(desde(10)).map((k) => ({ dia: k, ...dia(k) }));
+  const bristol = r.eventos.filter((e) => e.bristol && e.data_hora.slice(0, 10) >= primeiro);
+  const total = (lista, campo) => lista.reduce((s, d) => s + d[campo], 0);
+  return { linhas, gases10, bristol, primeiro, diasDeRegistro: linhas.length,
+    gasesTotal: total(gases10, 'gases'), gasesPor: Object.fromEntries(INTENSIDADES.map((i) => [i, total(gases10, i)])) };
+}
+
+/** Cores dos gráficos: categóricas validadas (claro/escuro) para as médias; escala de um azul para a intensidade. */
+function coresGraficos() {
+  const escuro = matchMedia('(prefers-color-scheme: dark)').matches;
+  const css = getComputedStyle(document.documentElement);
+  const v = (n) => css.getPropertyValue(n).trim();
+  return {
+    texto: v('--texto'), suave: v('--suave'), grade: v('--borda'), fundo: v('--cartao'),
+    barra: escuro ? '#5b6670' : '#c3cad1',
+    medias: escuro ? ['#338ced', '#e76624', '#00a888', '#d28e05'] : ['#257de0', '#f47230', '#00b894', '#f2a600'],
+    ponto: escuro ? '#338ced' : '#257de0',
+    gases: escuro ? ['#1757ac', '#519ced', '#b6d5f8'] : ['#84b9f3', '#2370cd', '#0e3d7e'],
+  };
+}
+
+function opcoesBase(cor, extra = {}) {
+  return {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    interaction: { mode: 'index', intersect: false },
+    plugins: {
+      legend: { position: 'bottom', labels: { color: cor.texto, usePointStyle: true, boxWidth: 8, padding: 14 } },
+      tooltip: { backgroundColor: cor.fundo, titleColor: cor.texto, bodyColor: cor.texto, borderColor: cor.grade,
+        borderWidth: 1, padding: 10, usePointStyle: true },
+    },
+    scales: {
+      x: { ticks: { color: cor.suave, maxRotation: 0, autoSkipPadding: 8 }, grid: { display: false } },
+      y: { beginAtZero: true, ticks: { color: cor.suave, precision: 0 }, grid: { color: cor.grade }, border: { display: false } },
+    },
+    ...extra,
+  };
+}
+
+function desenharGraficos() {
+  if (!estado) return;
+  const tela = $('tela-relatorios');
+  graficos.splice(0).forEach((g) => g.destroy());
+  const r = relatorio && relatorio.r;
+  const topo = [
+    el('h2', { class: 'titulo-secao' }, 'Evacuação'),
+    el('div', { class: 'chips' }, [14, 30, 90].map((n) => el('button', {
+      type: 'button', class: 'chip' + (n === diasRel ? ' ativo' : ''),
+      onclick: () => { diasRel = n; avisar('Buscando…', 2); desenharGraficos(); carregarRelatorio(); },
+    }, `${n} dias`))),
+  ];
+  if (!r) return preencher(tela, topo, el('p', { class: 'nota' }, 'Carregando…'));
+  if (!r.inicio) return preencher(tela, topo, el('p', { class: 'nota' }, 'Nenhuma evacuação registrada ainda.'));
+
+  const c = contasEvacuacao(r);
+  const canvas = () => el('div', { class: 'grafico' }, el('canvas', { role: 'img' }));
+  const g1 = canvas(), g2 = canvas(), g3 = canvas();
+  const faltam = MEDIAS.filter((n) => n > c.diasDeRegistro);
+  const tabela = el('details', { class: 'cartao tabela-rel' },
+    el('summary', {}, 'Ver os números em tabela'),
+    el('div', { class: 'rolagem' }, el('table', {},
+      el('thead', {}, el('tr', {}, ['Dia', 'Fezes (g)', 'Evacuações', 'Gases', ...MEDIAS.map((n) => `Média ${n} d`)].map((t) => el('th', {}, t)))),
+      el('tbody', {}, [...c.linhas].reverse().map((l) => el('tr', {},
+        el('td', {}, diaMes(l.dia)), el('td', {}, String(l.g)), el('td', {}, String(l.evac)), el('td', {}, String(l.gases)),
+        l.medias.map((m) => el('td', {}, m === null ? '—' : String(m)))))))));
+
+  preencher(tela, topo,
+    el('p', { class: 'nota' }, `Atualizado às ${horaDe(relatorio.quando)}. Hoje ainda está em andamento. `,
+      el('button', { class: 'btn-link', type: 'button', onclick: () => { avisar('Atualizando…', 2); carregarRelatorio(); } }, 'Atualizar')),
+    el('div', { class: 'cartao destaque-numero' },
+      el('span', { class: 'nota' }, 'Episódios com gases nos últimos 10 dias'),
+      el('strong', {}, String(c.gasesTotal)),
+      el('span', { class: 'nota' }, INTENSIDADES.map((i) => `${i} ${c.gasesPor[i]}`).join(' · '))),
+    el('section', { class: 'cartao cartao-grafico' },
+      el('h3', {}, 'Fezes por dia e médias móveis'),
+      el('p', { class: 'nota' }, 'Colunas: gramas no dia. Linhas: média dos últimos 3, 5, 7 e 10 dias (dia sem evacuação conta 0).'
+        + (faltam.length ? ` A média de ${faltam.join(', ')} dias aparece quando houver esse número de dias de registro.` : '')),
+      g1),
+    el('section', { class: 'cartao cartao-grafico' },
+      el('h3', {}, 'Escala de Bristol por evacuação'),
+      el('p', { class: 'nota' }, '1–2 duras · 3–4 formato normal · 5–7 moles a líquidas. Cada ponto é uma evacuação com fezes.'),
+      g2),
+    el('section', { class: 'cartao cartao-grafico' },
+      el('h3', {}, 'Gases nos últimos 10 dias'),
+      el('p', { class: 'nota' }, 'Episódios com gases por dia, pela intensidade marcada.'),
+      g3),
+    tabela);
+
+  const meu = pedidoRel;
+  carregarChartJs().then(() => {
+    if (meu !== pedidoRel || telaAtual !== 'tela-relatorios' || !g1.isConnected) return;
+    const cor = coresGraficos();
+    const rotulos = c.linhas.map((l) => diaMes(l.dia));
+    graficos.push(new Chart(g1.firstChild, {
+      data: { labels: rotulos, datasets: [
+        { type: 'bar', label: 'Fezes no dia (g)', data: c.linhas.map((l) => l.g), backgroundColor: cor.barra,
+          borderRadius: 4, borderSkipped: 'start', maxBarThickness: 32, order: 2 },
+        ...MEDIAS.map((n, k) => ({ type: 'line', label: `Média ${n} dias`, data: c.linhas.map((l) => l.medias[k]),
+          borderColor: cor.medias[k], backgroundColor: cor.medias[k], borderWidth: 2, pointRadius: 2.5,
+          pointHoverRadius: 5, tension: 0, spanGaps: false, order: 1 })),
+      ] },
+      options: opcoesBase(cor, { plugins: { ...opcoesBase(cor).plugins,
+        tooltip: { ...opcoesBase(cor).plugins.tooltip, filter: (x) => x.raw !== null,
+          callbacks: { label: (x) => `${x.dataset.label}: ${x.raw} g` } } } }),
+    }));
+    const inicioMs = new Date(c.primeiro + 'T00:00').getTime();
+    const fimMs = new Date(somaDias(r.hoje, 1) + 'T00:00').getTime();
+    graficos.push(new Chart(g2.firstChild, {
+      type: 'scatter',
+      data: { datasets: [{ label: 'Bristol', data: c.bristol.map((e) => ({ x: new Date(e.data_hora).getTime(), y: e.bristol, g: e.quantidade, t: e.data_hora })),
+        backgroundColor: cor.ponto, borderColor: cor.fundo, borderWidth: 2, pointRadius: 6, pointHoverRadius: 8 }] },
+      options: opcoesBase(cor, {
+        interaction: { mode: 'nearest', intersect: true },
+        plugins: { legend: { display: false }, tooltip: { ...opcoesBase(cor).plugins.tooltip, callbacks: {
+          title: () => '', label: (x) => `${diaMes(x.raw.t)} ${x.raw.t.slice(11, 16)} · Bristol ${x.raw.y}${x.raw.g ? ` · ${x.raw.g} g` : ''}` } } },
+        scales: {
+          x: { type: 'linear', min: inicioMs, max: fimMs, grid: { display: false },
+            afterBuildTicks: (eixo) => { eixo.ticks = c.linhas.map((l) => ({ value: new Date(l.dia + 'T00:00').getTime() })); },
+            ticks: { color: cor.suave, maxRotation: 0, autoSkipPadding: 12,
+              callback: (v) => diaMes(new Date(v).toLocaleDateString('sv-SE')) } },
+          y: { min: 0.5, max: 7.5, grid: { color: cor.grade }, border: { display: false },
+            afterBuildTicks: (eixo) => { eixo.ticks = [1, 2, 3, 4, 5, 6, 7].map((value) => ({ value })); },
+            ticks: { color: cor.suave } },
+        },
+      }),
+    }));
+    graficos.push(new Chart(g3.firstChild, {
+      type: 'bar',
+      data: { labels: c.gases10.map((d) => diaMes(d.dia)), datasets: INTENSIDADES.map((i, k) => ({
+        label: i, data: c.gases10.map((d) => d[i]), backgroundColor: cor.gases[k],
+        borderColor: cor.fundo, borderWidth: { top: 2 }, borderSkipped: 'start', maxBarThickness: 40 })) },
+      options: opcoesBase(cor, { scales: {
+        x: { stacked: true, ticks: { color: cor.suave, maxRotation: 0 }, grid: { display: false } },
+        y: { stacked: true, beginAtZero: true, ticks: { color: cor.suave, precision: 0 }, grid: { color: cor.grade }, border: { display: false } },
+      } }),
+    }));
+  }).catch(() => {
+    if (!g1.isConnected) return;
+    for (const g of [g1, g2, g3]) preencher(g, el('p', { class: 'nota' }, 'Não deu para carregar o desenho do gráfico (sem internet?). Os números estão na tabela abaixo.'));
+    tabela.open = true;
   });
 }
 
