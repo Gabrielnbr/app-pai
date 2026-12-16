@@ -837,9 +837,11 @@ function formulario(spec, aoVoltar, inicial = null) {
     !grava ? el('p', { class: 'nota centro-texto' }, 'Molde para revisar os campos — ainda não grava.') : null,
     spec.extra ? spec.extra(voltar) : null);
   // Partes com "se": só aparecem com a marca ligada (ex.: Bristol só com Fezes); escondidas não vão no envio.
+  // "nome=valor": só com aquela opção marcada (ex.: onde, só com local = Fora de casa).
   const mostrarPartes = () => form.querySelectorAll('[data-se]').forEach((x) => {
-    const m = form.elements[x.dataset.se];
-    x.hidden = !(m && m.checked);
+    const [nome, valor] = x.dataset.se.split('=');
+    const m = form.elements[nome];
+    x.hidden = valor === undefined ? !(m && m.checked) : !(m && m.value === valor);
   });
   form.addEventListener('change', mostrarPartes);
   mostrarPartes();
@@ -1934,12 +1936,14 @@ function gradeEscala(r) {
         falta ? '—' : ps.map((p) => p.nome.split(' ')[0]).join(', '));
     });
     const at = comAtend ? d.Atendimento.filter(passaEsc) : [];
-    return el('button', { type: 'button', class: 'grade-dia' + (d.chave === hoje ? ' hoje' : d.chave < hoje ? ' passou' : ''),
+    const choque = at.some((p) => choquesDoDia(d).has(p.id));
+    return el('button', { type: 'button', class: 'grade-dia' + (d.chave === hoje ? ' hoje' : d.chave < hoje ? ' passou' : '')
+      + (choque ? ' choque' : ''),
       'aria-label': rotuloDia(d), onclick: () => {
         verEsc.modo = 'lista'; verEsc.alvo = d.chave; verEsc.parte = d.chave < hoje ? 'passados' : 'proximos'; desenharEscala();
       } },
     el('span', { class: 'grade-num' }, d.data.slice(0, 2)), linhas,
-    at.length ? el('span', { class: 'grade-turno' }, `🩺 ${at.length}`) : null);
+    at.length ? el('span', { class: 'grade-turno' + (choque ? ' choque' : '') }, `🩺 ${at.length}` + (choque ? ' ⚠' : '')) : null);
   };
   return el('div', {},
     el('div', { class: 'grade-mes' },
@@ -1947,29 +1951,84 @@ function gradeEscala(r) {
       Array.from({ length: antes }, () => el('div', { class: 'grade-dia fora' })),
       r.dias.map(celula)),
     el('p', { class: 'nota' }, 'Em cima: diurno (07h–19h). Embaixo, em azul: noturno (19h–07h). — = ninguém escalado. '
-      + '🩺 = atendimentos. Apagados: dias que já passaram (o dia vira às 07h). Toque num dia para ver os detalhes e trocar.'));
+      + '🩺 = atendimentos; em vermelho com ⚠ = atendimentos com horário batendo. Apagados: dias que já passaram (o dia vira às 07h). Toque num dia para ver os detalhes e trocar.'));
 }
 
 function itemEscala(p, d, r) {
-  const texto = p.turno === 'Atendimento'
+  const atend = p.turno === 'Atendimento';
+  const texto = atend
     ? `${p.hora_inicio}–${p.hora_fim} · ${p.especialidade || 'Atendimento'} · ${p.nome} · ${p.local}`
+      + (p.local_descricao ? ` (${p.local_descricao})` : '')
     : `${p.turno}: ${p.nome}`;
   const mudando = fila().some((f) => f.acao.startsWith('escala_') && f.dados.id === p.id);
-  return el('div', { class: 'escala-item' },
+  const choque = atend && choquesDoDia(d).has(p.id);
+  const origem = [p.no_lugar_de ? `no lugar de ${p.no_lugar_de}` : '', p.remarcado_de ? `remarcado de ${p.remarcado_de}` : '']
+    .filter(Boolean).join(' · ');
+  return el('div', { class: 'escala-item' + (choque ? ' choque' : '') },
     el('div', {}, `${ICONE_TURNO[p.turno]} ${texto}`,
-      p.no_lugar_de ? el('div', { class: 'nota' }, `no lugar de ${p.no_lugar_de}` + (p.motivo ? ` · ${p.motivo}` : '')) : null,
+      choque ? el('div', { class: 'aviso-choque' }, '⚠ Horário batendo com outro atendimento') : null,
+      origem ? el('div', { class: 'nota' }, origem + (p.motivo ? ` · ${p.motivo}` : '')) : null,
       mudando ? el('div', { class: 'etiqueta-envio' }, '⬆ mudança a caminho') : null),
     r.pode_editar && !mudando ? el('div', { class: 'escala-acoes' },
-      el('button', { class: 'btn-link', type: 'button', onclick: () => abrirTroca(p, d, r) }, 'Trocar'),
+      atend ? el('button', { class: 'btn-link', type: 'button', onclick: () => abrirAlterar(p, d, r) }, 'Mudar')
+        : el('button', { class: 'btn-link', type: 'button', onclick: () => abrirTroca(p, d, r) }, 'Trocar'),
       el('button', { class: 'btn-link', type: 'button', onclick: () => abrirCancelar(p, d) }, 'Cancelar')) : null);
+}
+
+/** "HH:mm" → minutos. */
+const minutos = (h) => Number(h.slice(0, 2)) * 60 + Number(h.slice(3, 5));
+/** Dois horários se sobrepõem (um começa antes do outro terminar)? */
+const batem = (a, b) => minutos(a.hora_inicio) < minutos(b.hora_fim) && minutos(b.hora_inicio) < minutos(a.hora_fim);
+
+/** Ids dos atendimentos do dia com horário batendo com outro (médicos e terapeutas; enfermagem não entra). */
+function choquesDoDia(d) {
+  const ids = new Set();
+  const at = d.Atendimento.filter((p) => p.hora_inicio && p.hora_fim);
+  at.forEach((a, i) => at.slice(i + 1).forEach((b) => { if (batem(a, b)) { ids.add(a.id); ids.add(b.id); } }));
+  return ids;
+}
+
+/**
+ * Atendimento novo ou mudado bate com outro já na escala carregada? Avisa e deixa a pessoa decidir (a rotina muda:
+ * quem resolve o choque é quem administra). Devolve true para seguir.
+ */
+async function conferirChoque(r, dados, ignorarId) {
+  const dia = r.dias.find((x) => x.chave === dados.data.replace(/-/g, ''));
+  if (!dia || !dados.hora_inicio || !dados.hora_fim) return true;
+  const batendo = dia.Atendimento.filter((p) => p.id !== ignorarId && p.hora_inicio && p.hora_fim && batem(p, dados));
+  if (!batendo.length) return true;
+  return perguntar({
+    titulo: 'Horário batendo',
+    texto: 'Você está marcando atendimentos no mesmo horário: '
+      + batendo.map((p) => `${p.hora_inicio}–${p.hora_fim} ${p.nome} (${p.local})`).join('; ')
+      + '. Tem certeza que quer salvar? Os dois ficam em vermelho na escala até alguém resolver.',
+    sim: 'Salvar mesmo assim', nao: 'Voltar',
+  });
+}
+
+/** Local + onde (texto livre, só fora de casa), início e fim: campos comuns de atendimento. */
+const camposAtendimento = (rotuloSo = '') => [
+  { nome: 'local', rotulo: 'Local' + rotuloSo, tipo: 'botoes', opcoes: ['Em casa', 'Fora de casa'] },
+  { nome: 'local_descricao', rotulo: 'Onde', tipo: 'text', se: 'local=Fora de casa',
+    exemplo: 'Ex.: Laboratório X, Clínica Y', ajuda: 'Só o nome do lugar (laboratório, clínica, hospital…)' },
+  { nome: 'hora_inicio', rotulo: 'Início' + rotuloSo, tipo: 'time', meia: true },
+  { nome: 'hora_fim', rotulo: 'Fim' + rotuloSo, tipo: 'time', meia: true },
+];
+
+/** Confere local, onde, início e fim de um atendimento; devolve o texto do erro ou ''. */
+function erroAtendimento(d) {
+  if (!d.local) return 'Marque o local.';
+  if (d.local === 'Fora de casa' && !d.local_descricao) return 'Fora de casa: escreva onde (laboratório, clínica…).';
+  if (!d.hora_inicio || !d.hora_fim || d.hora_fim <= d.hora_inicio) return 'Informe o início e o fim (fim depois do início).';
+  return '';
 }
 
 function opcoesPessoas(lista) {
   return lista.map((e) => ({ valor: e.id, texto: `${e.nome} — ${e.especialidade || e.funcao}` }));
 }
 
-function formEscala(spec) {
-  preencher($('tela-escala'), formulario({ acao: 'escala', ...spec }, () => desenharEscala()));
+function formEscala(spec, inicial = null) {
+  preencher($('tela-escala'), formulario({ acao: 'escala', ...spec }, () => desenharEscala(), inicial));
   window.scrollTo(0, 0);
 }
 
@@ -1981,12 +2040,10 @@ function abrirNovoEscala(r) {
       { nome: 'data', rotulo: 'Dia', tipo: 'date', valor: dataIso(r.dias[0].data), ajuda: 'Noturno: o dia em que o plantão começa (19h)' },
       { nome: 'turno', rotulo: 'Turno', tipo: 'botoes', opcoes: ['Diurno', 'Noturno', 'Atendimento'] },
       { nome: 'profissional_id', rotulo: 'Quem', tipo: 'lista', opcoes: opcoesPessoas(pessoas) },
-      { nome: 'local', rotulo: 'Local (só atendimento)', tipo: 'botoes', opcoes: ['Em casa', 'Fora de casa'] },
-      { nome: 'hora_inicio', rotulo: 'Início (só atendimento)', tipo: 'time', meia: true },
-      { nome: 'hora_fim', rotulo: 'Fim (só atendimento)', tipo: 'time', meia: true },
+      ...camposAtendimento(' (só atendimento)'),
       { nome: 'motivo', rotulo: 'Observação', tipo: 'area' },
     ],
-    salvar: (form, erro, voltar) => {
+    salvar: async (form, erro, voltar) => {
       const d = dadosDoForm(form);
       if (!d.data) return erro('Escolha o dia.');
       if (!d.turno) return erro('Marque o turno.');
@@ -1997,8 +2054,11 @@ function abrirNovoEscala(r) {
         return erro(d.turno === 'Atendimento' ? 'Atendimento é de médico(a) ou terapeuta.' : 'Plantão é de técnico(a), enfermeiro(a) ou cuidador(a).');
       }
       if (d.turno === 'Atendimento') {
-        if (!d.local) return erro('Marque o local.');
-        if (!d.hora_inicio || !d.hora_fim || d.hora_fim <= d.hora_inicio) return erro('Informe o início e o fim (fim depois do início).');
+        const problema = erroAtendimento(d);
+        if (problema) return erro(problema);
+        if (!(await conferirChoque(r, d, ''))) return;
+      } else {
+        delete d.local; delete d.local_descricao; delete d.hora_inicio; delete d.hora_fim;
       }
       enfileirar('escala_novo', d, `Escala: ${d.turno} ${d.data.split('-').reverse().join('/')} · ${p.nome}`);
       avisar('Enviado ✓', 2);
@@ -2026,6 +2086,40 @@ function abrirTroca(p, d, r) {
       voltar();
     },
   });
+}
+
+/** Atendimento (médico ou terapeuta): o admin muda tudo de uma vez — dia, horário, profissional e local. */
+function abrirAlterar(p, d, r) {
+  formEscala({
+    titulo: `Mudar atendimento: ${p.nome}`,
+    nota: `${d.data}, ${p.hora_inicio}–${p.hora_fim}, ${p.local}. Mude o que precisar. Fica registrado como era, `
+      + 'como ficou e o motivo (nada é apagado). Para desmarcar, use Cancelar.',
+    campos: [
+      { nome: 'data', rotulo: 'Dia', tipo: 'date', valor: dataIso(d.data) },
+      { nome: 'profissional_id', rotulo: 'Profissional', tipo: 'lista', opcoes: opcoesPessoas(r.equipe_atendimento) },
+      ...camposAtendimento(),
+      { nome: 'motivo', rotulo: 'Motivo (obrigatório)', tipo: 'area' },
+    ],
+    salvar: async (form, erro, voltar) => {
+      const dados = dadosDoForm(form);
+      if (!dados.data) return erro('Escolha o dia.');
+      if (!dados.profissional_id) return erro('Escolha o profissional.');
+      const problema = erroAtendimento(dados);
+      if (problema) return erro(problema);
+      if (!dados.motivo) return erro('Escreva o motivo da mudança.');
+      if (dados.data === dataIso(d.data) && dados.profissional_id === p.profissional_id && dados.local === p.local
+        && (dados.local_descricao || '') === p.local_descricao && dados.hora_inicio === p.hora_inicio
+        && dados.hora_fim === p.hora_fim) return erro('Nada mudou.');
+      if (!(await conferirChoque(r, dados, p.id))) return;
+      const novo = r.equipe_atendimento.find((x) => x.id === dados.profissional_id) || p;
+      enfileirar('escala_alterar', { ...dados, id: p.id },
+        `Atendimento mudado: ${d.data} ${p.hora_inicio} ${p.nome} → ${dados.data.split('-').reverse().join('/')} `
+        + `${dados.hora_inicio} ${novo.nome}`);
+      avisar('Mudança enviada ✓', 2);
+      voltar();
+    },
+  }, { profissional_id: p.profissional_id, local: p.local, local_descricao: p.local_descricao || '',
+    hora_inicio: p.hora_inicio, hora_fim: p.hora_fim });
 }
 
 function abrirCancelar(p, d) {

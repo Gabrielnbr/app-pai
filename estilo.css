@@ -313,6 +313,8 @@ select, textarea {
   padding: 6px 0; border-top: 1px solid var(--borda); overflow-wrap: anywhere;
 }
 .escala-item.vazio { color: #b26a00; }
+.escala-item.choque { background: rgba(214, 48, 49, 0.12); border-left: 3px solid var(--erro); padding-left: 6px; border-radius: 4px; }
+.aviso-choque { color: var(--erro); font-weight: 700; font-size: 0.9rem; }
 .escala-acoes { display: flex; gap: 12px; flex-shrink: 0; }
 .item-envio { display: grid; gap: 4px; padding: 12px 14px; }
 .item-recusado { border-color: var(--erro); }
@@ -335,6 +337,8 @@ main.largo { max-width: 1180px; }
 .grade-dia.fora { visibility: hidden; }
 .grade-dia.hoje { border: 2px solid var(--primaria); }
 .grade-dia.passou { opacity: 0.4; }
+.grade-dia.choque { background: rgba(214, 48, 49, 0.16); border-color: var(--erro); }
+.grade-turno.choque { color: var(--erro); font-weight: 700; }
 .chips.hoje-abas.duas { grid-template-columns: repeat(2, 1fr); }
 .grade-num { font-weight: 700; font-size: 0.8rem; }
 .grade-turno { overflow-wrap: anywhere; padding: 1px 2px; border-radius: 3px; }

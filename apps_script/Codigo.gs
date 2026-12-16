@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.22.1';
+const VERSAO = '0.23.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -114,6 +114,7 @@ const ACOES_ = {
   escala_novo: escalaNovo_,
   escala_trocar: escalaTrocar_,
   escala_cancelar: escalaCancelar_,
+  escala_alterar: escalaAlterar_,
   cadastros: cadastros_,
   cadastro_salvar: cadastroSalvar_,
   cadastro_ativo: cadastroAtivo_,
@@ -121,7 +122,8 @@ const ACOES_ = {
 
 /** Ações que gravam: rodam uma de cada vez (trava) e no máximo uma vez por `uid`. */
 const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao',
-  'corrigir', 'apagar', 'escala_novo', 'escala_trocar', 'escala_cancelar', 'cadastro_salvar', 'cadastro_ativo'];
+  'corrigir', 'apagar', 'escala_novo', 'escala_trocar', 'escala_cancelar',
+  'escala_alterar', 'cadastro_salvar', 'cadastro_ativo'];
 
 /**
  * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
@@ -1052,11 +1054,17 @@ function escala_(u, dados) {
     if (!dia || TURNOS.indexOf(e.turno) < 0) return;
     const p = equipeIdx[e.profissional_id] || {};
     const original = e.substitui_id && linhasIdx[e.substitui_id];
+    const remarcado = original && (chaveDia_(original.data) !== chaveDia_(e.data)
+      || lerHorario_(original.hora_inicio) !== lerHorario_(e.hora_inicio) || lerHorario_(original.hora_fim) !== lerHorario_(e.hora_fim));
     dia[e.turno].push({
       id: e.id, turno: e.turno, profissional_id: e.profissional_id, nome: nome(e.profissional_id),
       especialidade: (espIdx[p.especialidade_id] || {}).nome || '',
       local: e.local || '', hora_inicio: lerHorario_(e.hora_inicio) || '', hora_fim: lerHorario_(e.hora_fim) || '',
-      no_lugar_de: original ? nome(original.profissional_id) : '', motivo: e.motivo || '', fixo: !!e.agenda_id,
+      local_descricao: e.local_descricao || '',
+      no_lugar_de: original && original.profissional_id !== e.profissional_id ? nome(original.profissional_id) : '',
+      remarcado_de: remarcado ? String(original.data).slice(0, 5) + ' ' + (lerHorario_(original.hora_inicio) || '') + '–'
+        + (lerHorario_(original.hora_fim) || '') : '',
+      motivo: e.motivo || '', fixo: !!e.agenda_id,
     });
   });
   ordem.forEach(function (k) {
@@ -1117,17 +1125,30 @@ function escalaNovo_(u, dados) {
 
   const linha = { data: data, turno: dados.turno, profissional_id: prof.p.id, local: '', hora_inicio: '', hora_fim: '' };
   if (dados.turno === 'Atendimento') {
-    if (LOCAIS.indexOf(dados.local) < 0) return { ok: false, erro: 'Marque o local (em casa ou fora).' };
-    const ini = lerHorario_(dados.hora_inicio);
-    const fim = lerHorario_(dados.hora_fim);
-    if (!ini || !fim || fim <= ini) return { ok: false, erro: 'Atendimento: informe o início e o fim (fim depois do início).' };
-    linha.local = dados.local;
-    linha.hora_inicio = ini;
-    linha.hora_fim = fim;
+    const at = conferirAtendimento_(dados);
+    if (at.erro) return { ok: false, erro: at.erro };
+    Object.assign(linha, at.campos);
   }
-  const esc = tabela_('escala');
+  const esc = tabelaEscala_();
   if (jaEscalado_(esc, data, dados.turno, prof.p.id)) return { ok: false, erro: prof.p.nome + ' já está nesse dia e turno.' };
   return inserirEscala_(u, esc, linha, '', String(dados.motivo || '').trim());
+}
+
+/** Local, descrição do local (fora de casa), início e fim de um atendimento. Devolve { campos } ou { erro }. */
+function conferirAtendimento_(dados) {
+  if (LOCAIS.indexOf(dados.local) < 0) return { erro: 'Marque o local (em casa ou fora).' };
+  const descricao = dados.local === 'Fora de casa' ? String(dados.local_descricao || '').trim().slice(0, 200) : '';
+  if (dados.local === 'Fora de casa' && !descricao) return { erro: 'Fora de casa: escreva onde (laboratório, clínica…).' };
+  const ini = lerHorario_(dados.hora_inicio);
+  const fim = lerHorario_(dados.hora_fim);
+  if (!ini || !fim || fim <= ini) return { erro: 'Atendimento: informe o início e o fim (fim depois do início).' };
+  return { campos: { local: dados.local, local_descricao: textoLivre_(descricao), hora_inicio: ini, hora_fim: fim } };
+}
+
+/** Aba escala com a coluna local_descricao (0.23: onde é o atendimento fora de casa); cria a coluna se faltar. */
+function tabelaEscala_() {
+  if (tabela_('escala').cab.indexOf('local_descricao') < 0) garantirColuna_('escala', 'local_descricao');
+  return tabela_('escala');
 }
 
 /** Troca (D9): linha nova com substitui_id + a original vira Substituída, juntas. dados: { id, profissional_id, motivo } */
@@ -1144,7 +1165,8 @@ function escalaTrocar_(u, dados) {
   if (jaEscalado_(esc, o.data, o.turno, prof.p.id)) return { ok: false, erro: prof.p.nome + ' já está nesse dia e turno.' };
 
   const r = inserirEscala_(u, esc, {
-    data: o.data, turno: o.turno, profissional_id: prof.p.id, local: o.local, hora_inicio: o.hora_inicio, hora_fim: o.hora_fim,
+    data: o.data, turno: o.turno, profissional_id: prof.p.id, local: o.local, local_descricao: o.local_descricao || '',
+    hora_inicio: o.hora_inicio, hora_fim: o.hora_fim,
   }, o.id, motivo);
   gravarCampos_(esc, o._linha, { situacao: 'Substituída', motivo: textoLivre_(motivo), editado_por: u.usuario });
   return r;
@@ -1160,6 +1182,41 @@ function escalaCancelar_(u, dados) {
   if (!motivo) return { ok: false, erro: 'Escreva o motivo do cancelamento.' };
   gravarCampos_(esc, o._linha, { situacao: 'Cancelada', motivo: textoLivre_(motivo), editado_por: u.usuario });
   return { ok: true, id: o.id };
+}
+
+/**
+ * Atendimento (médico ou terapeuta) com liberdade total (0.23): muda dia, início, fim, profissional e local de uma vez.
+ * Como a troca: linha nova com substitui_id + a original vira Remarcada (nada é apagado).
+ * dados: { id, data: aaaa-MM-dd, hora_inicio, hora_fim, profissional_id, local, local_descricao?, motivo }
+ */
+function escalaAlterar_(u, dados) {
+  if (soAdmin_(u)) return soAdmin_(u);
+  const esc = tabelaEscala_();
+  const o = esc.linhas.filter(function (e) { return e.id === dados.id; })[0];
+  if (!o || o.situacao !== 'Prevista') return { ok: false, erro: 'Essa linha não está mais Prevista. Atualize a tela.' };
+  if (o.turno !== 'Atendimento') return { ok: false, erro: 'Plantão de enfermagem: use Trocar ou Cancelar.' };
+  const m = String(dados.data || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return { ok: false, erro: 'Escolha o dia.' };
+  const data = m[3] + '/' + m[2] + '/' + m[1];
+  const prof = profissionalDoTurno_('Atendimento', dados.profissional_id);
+  if (prof.erro) return { ok: false, erro: prof.erro };
+  const at = conferirAtendimento_(dados);
+  if (at.erro) return { ok: false, erro: at.erro };
+  const motivo = String(dados.motivo || '').trim().slice(0, 500);
+  if (!motivo) return { ok: false, erro: 'Escreva o motivo da mudança.' };
+  const c = at.campos;
+  if (prof.p.id === o.profissional_id && chaveDia_(data) === chaveDia_(o.data) && c.local === o.local
+    && c.local_descricao === (o.local_descricao || '') && c.hora_inicio === lerHorario_(o.hora_inicio)
+    && c.hora_fim === lerHorario_(o.hora_fim)) return { ok: false, erro: 'Nada mudou.' };
+  const outro = esc.linhas.some(function (e) {
+    return e.id !== o.id && e.situacao === 'Prevista' && e.turno === 'Atendimento' && e.profissional_id === prof.p.id
+      && chaveDia_(e.data) === chaveDia_(data);
+  });
+  if (outro) return { ok: false, erro: prof.p.nome + ' já tem atendimento nesse dia.' };
+
+  const r = inserirEscala_(u, esc, Object.assign({ data: data, turno: 'Atendimento', profissional_id: prof.p.id }, c), o.id, motivo);
+  gravarCampos_(esc, o._linha, { situacao: 'Remarcada', motivo: textoLivre_(motivo), editado_por: u.usuario });
+  return r;
 }
 
 function inserirEscala_(u, esc, linha, substituiId, motivo) {
