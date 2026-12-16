@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.24.0';
+const VERSAO = '0.25.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -106,6 +106,7 @@ const ACOES_ = {
   registrar_sinais: registrarSinais_,
   registrar_hidrico: registrarHidrico_,
   registrar_evacuacao: registrarEvacuacao_,
+  registrar_baixa: registrarBaixa_,
   historico: historico_,
   corrigir: corrigir_,
   apagar: apagar_,
@@ -131,6 +132,7 @@ const ACOES_ = {
 
 /** Ações que gravam: rodam uma de cada vez (trava) e no máximo uma vez por `uid`. */
 const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao',
+  'registrar_baixa',
   'corrigir', 'apagar', 'escala_novo', 'escala_trocar', 'escala_cancelar',
   'escala_alterar', 'cadastro_salvar', 'cadastro_ativo',
   'cuidado_salvar', 'cuidado_ativo', 'estoque_lancar'];
@@ -312,6 +314,10 @@ function montarHoje_(u) {
       .map(function (t) { return { sentido: t.sentido, nome: t.nome }; }),
     locais_evacuacao: nomesAtivos_('local_evacuacao'),
     cores_fezes: nomesAtivos_('cor_fezes'),
+    // 0.25.0: Registrar → Baixa de medicação (só os de estoque controlado, com a unidade em que é contado)
+    medicamentos_estoque: tabela_('medicamento').linhas.filter(function (m) { return ativo_(m.ativo) && m.estoque_unidade; })
+      .map(function (m) { return { id: m.id, nome: nomeRemedio_(m), unidade: m.estoque_unidade }; })
+      .sort(function (a, b) { return a.nome.localeCompare(b.nome); }),
   };
 }
 
@@ -564,6 +570,20 @@ const CONFERIR_VALORES_ = {
     valores.bristol = bristol; valores.quantidade = Math.round(gramas); valores.cor = cor;
     return { valores: valores };
   },
+  // Baixa de medicação (0.25.0): quanto foi dado, na unidade em que o estoque do medicamento é contado (comprimido,
+  // sachê, frasco…). Só medicamento ativo com estoque controlado; na correção, o mesmo de antes continua valendo.
+  baixa: function (dados, antigo) {
+    garantirListas_();
+    const m = indexar_(tabela_('medicamento').linhas)[String(dados.medicamento_id || '')];
+    const igualAntes = !!antigo && !!m && antigo.medicamento_id === m.id;
+    if (!m || !((ativo_(m.ativo) && m.estoque_unidade) || igualAntes)) {
+      return { erro: 'Escolha um medicamento com estoque controlado.' };
+    }
+    const n = numero_(dados.quantidade);
+    if (n === null || isNaN(n) || n <= 0 || n > DOSE_MAX) return { erro: 'Quantidade inválida (maior que zero, até ' + DOSE_MAX + ').' };
+    const unidade = m.estoque_unidade || (igualAntes ? antigo.unidade : '');
+    return { valores: { medicamento_id: m.id, quantidade: arredonda_(n), unidade: unidade } };
+  },
 };
 
 /** Está ativo na lista auxiliar (pelo nome)? */
@@ -578,11 +598,22 @@ function registrarSinais_(u, dados) { return registrarTipo_(u, dados, 'sinais');
 function registrarHidrico_(u, dados) { return registrarTipo_(u, dados, 'hidrico'); }
 function registrarEvacuacao_(u, dados) { return registrarTipo_(u, dados, 'evacuacao'); }
 
-const ABA_DO_TIPO = { dose: 'administracao', sinais: 'sinais_vitais', hidrico: 'hidrico', evacuacao: 'evacuacao' };
-const PREFIXO_DO_TIPO = { sinais: 'SV', hidrico: 'HID', evacuacao: 'EVA' };
+/** Baixa de medicação (0.25.0): grava a linha em baixa_medicacao e tira do estoque (movimento ligado pelo baixa_id). */
+function registrarBaixa_(u, dados) {
+  const r = registrarTipo_(u, dados, 'baixa');
+  if (!r.ok) return r;
+  const b = tabela_('baixa_medicacao').linhas.filter(function (l) { return l.id === r.id; })[0];
+  if (b) estoqueDaBaixa_(u, b, '');
+  return r;
+}
+
+const ABA_DO_TIPO = { dose: 'administracao', sinais: 'sinais_vitais', hidrico: 'hidrico', evacuacao: 'evacuacao',
+  baixa: 'baixa_medicacao' };
+const PREFIXO_DO_TIPO = { sinais: 'SV', hidrico: 'HID', evacuacao: 'EVA', baixa: 'BXM' };
 
 function registrarTipo_(u, dados, tipo) {
   if (semPermissao_(u)) return semPermissao_(u);
+  if (tipo === 'baixa') abaAutomatica_('baixa_medicacao');   // a aba nasce no primeiro uso (e ganha as colunas que faltarem)
   const c = CONFERIR_VALORES_[tipo](dados);
   if (c.erro) return { ok: false, erro: c.erro };
   return gravarRegistro_(u, dados, ABA_DO_TIPO[tipo], PREFIXO_DO_TIPO[tipo], c.valores);
@@ -611,7 +642,8 @@ function gravarRegistro_(u, dados, aba, prefixo, valores) {
   Object.keys(valores).forEach(function (k) { linha[k] = valores[k]; });
   inserirLinhas_(tabela_(aba), [linha]);
   const tipo = Object.keys(ABA_DO_TIPO).filter(function (k) { return ABA_DO_TIPO[k] === aba; })[0];
-  logRegistro_(u, comum.responsavel, tipo, id, 'lançou', ['hora: ' + linha.data_hora].concat(
+  logRegistro_(u, comum.responsavel, tipo, id, 'lançou', (valores.medicamento_id ? [remedioDoLog_(valores.medicamento_id)] : [])
+    .concat(['hora: ' + linha.data_hora],
     Object.keys(valores).filter(function (k) { return valores[k] !== '' && valores[k] !== null && valores[k] !== undefined; })
       .map(function (k) { return k + ': ' + valores[k]; }),
     linha.observacao ? ['obs: ' + linha.observacao] : []).join('; '));
@@ -682,7 +714,7 @@ function historico_(u, dados) {
     if (chave < desde || chave > ate) return null;
     if (!dias[chave]) {
       dias[chave] = { chave: chave, data: Utilities.formatDate(quando, tz, 'dd/MM/yyyy'),
-        doses: [], sinais: [], hidrico: [], evacuacao: [], entrada_ml: 0, saida_ml: 0, saldo_ml: 0 };
+        doses: [], sinais: [], hidrico: [], evacuacao: [], baixas: [], entrada_ml: 0, saida_ml: 0, saldo_ml: 0 };
     }
     return dias[chave];
   };
@@ -760,10 +792,24 @@ function historico_(u, dados) {
     dia.evacuacao.push(x);
   });
 
+  // Baixas de medicação (0.25.0): todos veem; só o admin corrige e apaga
+  const temBaixas = !!planilha_().getSheetByName('baixa_medicacao');
+  (temBaixas ? tabela_('baixa_medicacao').linhas : []).forEach(function (b) {
+    const quando = b.paciente_id === paciente.id && lerData_(b.data_hora, tz);
+    const dia = quando && noDia(quando);
+    if (!dia) return;
+    const x = item(b, quando, 'baixa', u.perfil === 'admin' ? b.registrado_em : null);
+    x.remedio = nomeRemedio_(meds[b.medicamento_id]) || b.medicamento_id;
+    x.dose = doseTexto_(b.quantidade, b.unidade);
+    x.unidade = b.unidade || '';
+    x.valores = { medicamento_id: b.medicamento_id, quantidade: ponto(b.quantidade) };
+    dia.baixas.push(x);
+  });
+
   const porHora = function (a, b) { return a.ordem - b.ordem; };
   resposta.dias = Object.keys(dias).sort().reverse().map(function (k) {
     const d = dias[k];
-    ['doses', 'sinais', 'hidrico', 'evacuacao'].forEach(function (lista) { d[lista].sort(porHora); });
+    ['doses', 'sinais', 'hidrico', 'evacuacao', 'baixas'].forEach(function (lista) { d[lista].sort(porHora); });
     d.saldo_ml = d.entrada_ml - d.saida_ml;
     return d;
   });
@@ -841,13 +887,15 @@ function turnoDe_(quando, tz) {
 
 /**
  * Corrige um registro: a mesma linha é atualizada (nada é apagado) e editado_por/editado_em guardam quem corrigiu.
- * O paciente não muda. dados: { registro: dose|sinais|hidrico|evacuacao, id, data_hora, responsavel_id, observacao,
+ * O paciente não muda. dados: { registro: dose|sinais|hidrico|evacuacao|baixa, id, data_hora, responsavel_id, observacao,
  *   ...valores } — "registro" e não "tipo", porque o hídrico já tem um campo tipo (Água, Urina…).
+ * A baixa de medicação (0.25.0) só o admin corrige; o estoque acompanha (estoqueDaBaixa_).
  */
 function corrigir_(u, dados) {
   if (semPermissao_(u)) return semPermissao_(u);
   const aba = ABA_DO_TIPO[dados.registro];
   if (!aba) return { ok: false, erro: 'Tipo de registro inválido.' };
+  if (dados.registro === 'baixa' && u.perfil !== 'admin') return { ok: false, erro: 'Só o admin corrige uma baixa de medicação.' };
   if (!dados.data_hora) return { ok: false, erro: 'Informe a hora.' };
   const tz = fuso_();
   const agora = new Date();
@@ -902,18 +950,20 @@ function corrigir_(u, dados) {
   });
   Object.keys(campos).forEach(function (c) { if (t.cab.indexOf(c) < 0) delete campos[c]; });   // ex.: sem editado_em
   const mudancas = mudancasRegistro_(l, campos, tz);
+  const remedioAntes = l.medicamento_id;
   gravarCampos_(t, l._linha, campos);
   logRegistro_(u, comum.responsavel, dados.registro, l.id, 'corrigiu',
-    (ehDose ? remedioDoLog_(l.medicamento_id) + '; ' : '') + (mudancas.length ? mudancas.join('; ') : 'sem mudança nos valores'));
+    (ehDose || dados.registro === 'baixa' ? remedioDoLog_(remedioAntes) + '; ' : '') + (mudancas.length ? mudancas.join('; ') : 'sem mudança nos valores'));
   if (ehDose) estoqueDaDose_(u, l, 'correção');   // l já tem os valores novos (gravarCampos_ atualiza a linha lida)
+  if (dados.registro === 'baixa') estoqueDaBaixa_(u, l, 'correção');
   return ehDose ? { ok: true, recarregar: true } : { ok: true, id: l.id };
 }
 
 /**
- * Apaga um registro (D21, 0.21.0): só o admin, pelo Histórico. Vale para sinais, hídrico, evacuação e dose
- * esporádica; a dose do horário não se apaga (o app a recriaria) — corrige-se a situação. Antes de tirar a linha,
+ * Apaga um registro (D21, 0.21.0): só o admin, pelo Histórico. Vale para sinais, hídrico, evacuação, dose
+ * esporádica e baixa de medicação (0.25.0: o estoque recebe de volta); a dose do horário não se apaga (o app a recriaria) — corrige-se a situação. Antes de tirar a linha,
  * o log_registros guarda a linha inteira ("apagou"), para dar para refazer à mão.
- * dados: { registro: dose|sinais|hidrico|evacuacao, id }
+ * dados: { registro: dose|sinais|hidrico|evacuacao|baixa, id }
  */
 function apagar_(u, dados) {
   if (u.perfil !== 'admin') return { ok: false, erro: 'Só o admin apaga registros.' };
@@ -938,10 +988,11 @@ function apagar_(u, dados) {
   const responsavel = indexar_(tabela_('equipe').linhas)[l.responsavel_id];
   // Primeiro o log (se a exclusão falhar, sobra um log a mais; nunca uma linha sumida sem cópia).
   logRegistro_(u, responsavel, dados.registro, l.id, 'apagou',
-    (ehDose ? remedioDoLog_(l.medicamento_id) + '; ' : '') + copia);
+    (ehDose || dados.registro === 'baixa' ? remedioDoLog_(l.medicamento_id) + '; ' : '') + copia);
   t.aba.deleteRow(l._linha);
   esquecerAba_(nomeAba);
   if (ehDose) estoqueDaDose_(u, Object.assign({}, l, { status: 'Apagado' }), 'dose apagada');
+  if (dados.registro === 'baixa') estoqueDaBaixa_(u, Object.assign({}, l, { apagada: true }), 'baixa apagada');
   return ehDose ? { ok: true, recarregar: true }
     : { ok: true, id: l.id, quando: quando ? Utilities.formatDate(quando, tz, 'dd/MM/yyyy HH:mm') : '' };
 }
@@ -1027,14 +1078,15 @@ function relatorioHidrico_(u, dados) {
 // ---------------------------------------------------------------- Medicamentos: função e estoque (0.23.0)
 
 /**
- * Estrutura nova dos medicamentos: abas funcao_medicamento e estoque_movimento, colunas novas do medicamento e a
+ * Estrutura nova dos medicamentos: abas funcao_medicamento, estoque_movimento e baixa_medicacao (0.25.0), colunas novas do medicamento e a
  * unidade "frasco" (estoque de líquido conta frascos). Confere a cada 6 h (a marca fica no cache).
  */
 function garantirMedicamentos_() {
   const cache = CacheService.getScriptCache();
-  if (cache.get('estrutura_med_0.23')) return;
+  if (cache.get('estrutura_med_0.25')) return;
   abaAutomatica_('funcao_medicamento');
-  abaAutomatica_('estoque_movimento');
+  abaAutomatica_('estoque_movimento');   // 0.25.0: ganha a coluna baixa_id
+  abaAutomatica_('baixa_medicacao');     // 0.25.0
   abaAutomatica_('unidade_apresentacao');
   ['funcao', 'estoque_unidade', 'estoque_minimo'].forEach(function (c) { garantirColuna_('medicamento', c); });
   // "frasco" uma vez só: se já existe (mesmo desativada pelo admin), não mexe
@@ -1044,7 +1096,7 @@ function garantirMedicamentos_() {
     inserirLinhas_(ua, [{ id: id, nome: 'frasco', ativo: true }]);
     logCadastro_('sistema', 'unidade_apresentacao', id, 'Novo', 'Nome: frasco (para o estoque de líquidos)');
   }
-  cache.put('estrutura_med_0.23', '1', 6 * 3600);
+  cache.put('estrutura_med_0.25', '1', 6 * 3600);
 }
 
 const mesmaUnidade_ = function (a, b) { return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase(); };
@@ -1057,14 +1109,14 @@ function saldoEstoque_(t, medicamentoId) {
   }, 0));
 }
 
-function novoMovimento_(t, u, m, tipo, quantidade, motivo, administracaoId) {
+function novoMovimento_(t, u, m, tipo, quantidade, motivo, administracaoId, baixaId) {
   const tz = fuso_();
   const agora = Utilities.formatDate(new Date(), tz, 'dd/MM/yyyy HH:mm');
   const saldo = arredonda_(saldoEstoque_(t, m.id) + quantidade);
   inserirLinhas_(t, [{
     id: 'EST-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10), medicamento_id: m.id, data_hora: "'" + agora,
     tipo: tipo, quantidade: arredonda_(quantidade), unidade: m.estoque_unidade || '', saldo: saldo,
-    motivo: textoLivre_(String(motivo || '').slice(0, 500)), administracao_id: administracaoId || '',
+    motivo: textoLivre_(String(motivo || '').slice(0, 500)), administracao_id: administracaoId || '', baixa_id: baixaId || '',
     usuario: u.usuario, registrado_em: "'" + agora,
   }]);
   return saldo;
@@ -1096,6 +1148,37 @@ function estoqueDaDose_(u, a, motivo) {
   }
 }
 
+/**
+ * Estoque da baixa de medicação `b` (linha de baixa_medicacao, já com os valores novos; b.apagada = foi apagada).
+ * Como na dose: compara com o que os movimentos dessa baixa (coluna baixa_id) já somam e lança só a diferença, por
+ * medicamento — trocar o medicamento na correção devolve ao antigo e tira do novo. Unidade diferente da do estoque
+ * (o admin mudou "Estoque contado em" depois) não tira. Falha aqui nunca desfaz a baixa (só vai ao registro de execuções).
+ */
+function estoqueDaBaixa_(u, b, motivo) {
+  try {
+    abaAutomatica_('estoque_movimento');
+    let t = tabela_('estoque_movimento');
+    if (t.cab.indexOf('baixa_id') < 0) { esquecerAba_('estoque_movimento'); t = tabela_('estoque_movimento'); }
+    const meds = indexar_(tabela_('medicamento').linhas);
+    const ja = {};
+    t.linhas.forEach(function (l) {
+      if (l.baixa_id === b.id) ja[l.medicamento_id] = (ja[l.medicamento_id] || 0) + (numero_(l.quantidade) || 0);
+    });
+    if (b.medicamento_id && ja[b.medicamento_id] === undefined) ja[b.medicamento_id] = 0;
+    Object.keys(ja).forEach(function (id) {
+      const m = meds[id];
+      if (!m || !m.estoque_unidade) return;
+      const conta = !b.apagada && id === b.medicamento_id && mesmaUnidade_(b.unidade, m.estoque_unidade);
+      const dif = arredonda_((conta ? -(numero_(b.quantidade) || 0) : 0) - arredonda_(ja[id]));
+      if (!dif) return;
+      novoMovimento_(t, u, m, 'Baixa', dif,
+        (dif < 0 ? 'Baixa de medicação' : 'Devolvido: ' + motivo) + ' · ' + doseTexto_(b.quantidade, b.unidade), '', b.id);
+    });
+  } catch (err) {
+    console.error('estoque (baixa): ' + err);
+  }
+}
+
 const TIPOS_ESTOQUE = ['Entrada', 'Saída', 'Contagem'];
 const ESTOQUE_SO_ADMIN = ['Entrada', 'Contagem'];   // enfermagem lança só a saída (acabou um frasco, caiu, estragou)
 const ESTOQUE_CONSUMO_DIAS = 14;
@@ -1103,7 +1186,7 @@ const ESTOQUE_MOVIMENTOS = 20;
 
 /**
  * Tela Estoque: cada medicamento ativo com estoque controlado (campo "Estoque contado em" no cadastro), o saldo,
- * o consumo médio dos últimos 14 dias (doses e saídas) e os últimos movimentos. Todos os perfis veem.
+ * o consumo médio dos últimos 14 dias (doses, baixas e saídas) e os últimos movimentos. Todos os perfis veem.
  */
 function estoque_(u) {
   garantirListas_();
@@ -1121,7 +1204,7 @@ function estoque_(u) {
       const q = numero_(l.quantidade) || 0;
       const quando = lerData_(String(l.data_hora).replace(/^'/, ''), tz);   // a linha recém-gravada ainda tem o '
       if (quando && (!primeiro || quando < primeiro)) primeiro = quando;
-      if ((l.tipo === 'Dose' || l.tipo === 'Saída') && quando && quando.getTime() >= desde) consumo -= q;   // devolução desconta
+      if ((l.tipo === 'Dose' || l.tipo === 'Saída' || l.tipo === 'Baixa') && quando && quando.getTime() >= desde) consumo -= q;   // devolução desconta
     });
     // consumo por dia: divide pelos dias com controle (até 14), para não subestimar quem começou há pouco
     const diasBase = primeiro ? Math.min(ESTOQUE_CONSUMO_DIAS, Math.max(1, (agora - primeiro) / 864e5)) : 0;
@@ -2005,7 +2088,10 @@ const ABAS_AUTOMATICAS_ = {
   funcao_medicamento: ['id', 'nome', 'relatorio', 'ativo'],
   // estoque (0.23.0): cada entrada/saída; o saldo é a soma. quantidade com sinal (+ entra, − sai); saldo = depois dela
   estoque_movimento: ['id', 'medicamento_id', 'data_hora', 'tipo', 'quantidade', 'unidade', 'saldo', 'motivo',
-    'administracao_id', 'usuario', 'registrado_em'],
+    'administracao_id', 'usuario', 'registrado_em', 'baixa_id'],
+  // baixa de medicação (0.25.0): quanto foi dado, na unidade do estoque; cada linha tem o movimento ligado (baixa_id)
+  baixa_medicacao: ['id', 'paciente_id', 'medicamento_id', 'data_hora', 'quantidade', 'unidade', 'responsavel_id',
+    'observacao', 'registrado_por', 'registrado_em', 'editado_por', 'editado_em'],
 };
 
 /** Valores com que a aba nasce (os que eram fixos no app até a 0.7). Depois, o admin acrescenta pela tela Cadastros. */
@@ -2125,7 +2211,8 @@ function logCadastro_(quem, tabela, registroId, acao, detalhe) {
  * (login e responsável), o quê e, na correção, o valor de antes → depois. A linha do registro só guarda o último
  * estado; o log guarda o caminho. Falha no log não desfaz o registro.
  */
-const NOME_DO_REGISTRO_ = { dose: 'Dose', sinais: 'Sinais vitais', hidrico: 'Hídrico', evacuacao: 'Evacuação' };
+const NOME_DO_REGISTRO_ = { dose: 'Dose', sinais: 'Sinais vitais', hidrico: 'Hídrico', evacuacao: 'Evacuação',
+  baixa: 'Baixa de medicação' };
 
 function logRegistro_(u, responsavel, tipo, registroId, acao, detalhe) {
   try {
@@ -2152,11 +2239,12 @@ function mudancasRegistro_(antigo, campos, tz) {
   const texto = function (k, v) {
     v = v === undefined || v === null ? '' : String(v).trim();
     if (k === 'responsavel_id') return equipe[v] ? equipe[v].nome : v;
+    if (k === 'medicamento_id') return remedioDoLog_(v);
     if (k === 'data_hora') { const d = lerData_(v, tz); return d ? Utilities.formatDate(d, tz, 'dd/MM/yyyy HH:mm') : v; }
     if (/^-?\d+([.,]\d+)?$/.test(v)) return String(Number(v.replace(',', '.'))).replace('.', ',');
     return v;
   };
-  const rotulo = { data_hora: 'hora', responsavel_id: 'responsável', observacao: 'obs', status: 'situação' };
+  const rotulo = { data_hora: 'hora', responsavel_id: 'responsável', observacao: 'obs', status: 'situação', medicamento_id: 'medicamento' };
   return Object.keys(campos).filter(function (k) { return k !== 'editado_por' && k !== 'editado_em'; })
     .map(function (k) {
       const a = texto(k, antigo[k]);

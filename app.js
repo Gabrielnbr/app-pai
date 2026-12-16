@@ -841,6 +841,9 @@ function campo(c) {
       break;
     case 'secao':
       return el('div', { class: 'secao-form' }, el('h3', {}, c.rotulo), c.ajuda ? el('span', { class: 'ajuda' }, c.ajuda) : null);
+    case 'info':   // só mostra (não vai no envio); spec.aoMudar troca o texto (ex.: a unidade do estoque)
+      return el('div', { class: 'campo campo-info' }, el('span', {}, c.rotulo), el('strong', { id }, c.valor || '—'),
+        c.ajuda ? el('span', { class: 'ajuda' }, c.ajuda) : null);
     default:
       entrada = el('input', { id, name: c.nome, type: c.tipo || 'text', value: c.valor, placeholder: c.exemplo, autocomplete: c.autocomplete });
   }
@@ -880,10 +883,11 @@ function formulario(spec, aoVoltar, inicial = null) {
     const m = form.elements[nome];
     x.hidden = valor === undefined ? !(m && m.checked) : !(m && m.value === valor);
   });
-  form.addEventListener('change', mostrarPartes);
-  mostrarPartes();
+  const mudou = () => { mostrarPartes(); if (spec.aoMudar) spec.aoMudar(form); };
+  form.addEventListener('change', mudou);
+  mudou();
   // Depois da sugestão de responsável de campo(), que também roda num setTimeout.
-  if (inicial) setTimeout(() => { preencherForm(form, inicial); mostrarPartes(); });
+  if (inicial) setTimeout(() => { preencherForm(form, inicial); mudou(); });
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     if (!grava) return avisar('Molde: o salvar entra na próxima etapa.', 4);
@@ -1065,7 +1069,37 @@ const FORMULARIOS = {
     { nome: 'cor', rotulo: 'Cor', tipo: 'lista', opcoes: listaDoHoje('cores_fezes'), se: 'fezes' },
     ...RODAPE_REGISTRO,
   ] },
+  // 0.25.0: baixa manual de medicação — escolhe o remédio, vê em que o estoque é contado e diz quanto foi dado
+  baixa: { titulo: 'Baixa de medicação', icone: '💊', acao: 'registrar_baixa',
+    conferir: (d) => (!d.medicamento_id ? 'Escolha o medicamento.'
+      : (vazio(d.quantidade) || !(num(d.quantidade) > 0 && num(d.quantidade) <= 10000)) ? 'Quantidade: informe quanto foi dado (maior que zero).' : ''),
+    descrever: (d) => {
+      const m = medEstoque(d.medicamento_id);
+      return `Baixa: ${m ? m.nome : d.medicamento_id} · ${doseTexto(String(d.quantidade).replace('.', ','), m ? m.unidade : '')}`;
+    },
+    aoMudar: (form) => {
+      const m = medEstoque(form.elements.medicamento_id && form.elements.medicamento_id.value);
+      const unidade = m ? m.unidade : form.dataset.unidadeOriginal || '';
+      const info = form.querySelector('#f-_unidade');
+      if (info) info.textContent = unidade || '—';
+      const q = form.querySelector('#f-quantidade');
+      if (q) q.placeholder = unidade ? `em ${unidade}` : '';
+    },
+    campos: [
+      { nome: 'paciente_id', rotulo: 'Paciente', tipo: 'paciente' },
+      { nome: 'medicamento_id', rotulo: 'Medicamento', tipo: 'lista', opcoes: (atual) => {
+        const lista = ((estado && estado.medicamentos_estoque) || []).map((m) => ({ valor: m.id, texto: m.nome }));
+        return atual && !lista.some((o) => o.valor === atual) ? [...lista, { valor: atual, texto: 'O de antes (sem estoque controlado agora)' }] : lista;
+      }, ajuda: 'Só aparecem os medicamentos com estoque controlado (Cadastros → Medicamentos → “Estoque contado em”).' },
+      { nome: '_unidade', rotulo: 'Controlado em:', tipo: 'info' },
+      { nome: 'quantidade', rotulo: 'Quantidade dada', tipo: 'numero', min: 0,
+        ajuda: 'Na unidade acima. Aceita fração (ex.: 0,5). Sai do estoque na hora.' },
+      ...RODAPE_REGISTRO,
+    ] },
 };
+
+/** Medicamento com estoque controlado (lista que vem com a tela Hoje): { id, nome, unidade }. */
+const medEstoque = (id) => ((estado && estado.medicamentos_estoque) || []).find((m) => m.id === id) || null;
 
 // ---------------------------------------------------------------- Registrar
 
@@ -1081,7 +1115,7 @@ function menuDeBotoes(tela, titulo, chaves, nota) {
 
 function desenharRegistrar() {
   if (!estado) return;
-  menuDeBotoes('tela-registrar', 'Registrar', ['sinais', 'entrada', 'saida', 'evacuacao'],
+  menuDeBotoes('tela-registrar', 'Registrar', ['sinais', 'entrada', 'saida', 'evacuacao', 'baixa'],
     estado.pode_registrar ? null : 'Seu perfil só pode ver.');
 }
 
@@ -1580,7 +1614,9 @@ async function carregarHistorico() {
   if (meu === pedidoHist && telaAtual === 'tela-historico' && !$('tela-historico').querySelector('form')) desenharHistorico();
 }
 
-const FILTROS_HIST = { Tudo: null, Doses: 'dose', Sinais: 'sinais', 'Hídrico': 'hidrico', 'Evacuação': 'evacuacao' };
+const FILTROS_HIST = { Tudo: null, Doses: 'dose', Sinais: 'sinais', 'Hídrico': 'hidrico', 'Evacuação': 'evacuacao', Baixas: 'baixa' };
+/** Todos os itens do dia (baixas: 0.25.0; o histórico guardado de antes não as tem). */
+const itensDoDia = (d) => [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao, ...(d.baixas || [])];
 
 function rotuloDia(d) {
   const [dd, mm, aaaa] = d.data.split('/');
@@ -1600,7 +1636,8 @@ if (historico && historico.r.escolhido) {   // volta no último período escolhi
 }
 const ORDENS_HIST = { ocorreu: 'Quando ocorreu', lancado: 'Quando foi lançado', responsavel: 'Responsável' };
 const SITUACOES_HIST = ['Administrado', 'Recusado', 'Não administrado', 'Sem registro'];
-const BUSCA_TIPO = { dose: 'dose medicamento', sinais: 'sinais vitais', hidrico: 'hídrico', evacuacao: 'evacuação bristol fezes gases massagem' };
+const BUSCA_TIPO = { dose: 'dose medicamento', sinais: 'sinais vitais', hidrico: 'hídrico', evacuacao: 'evacuação bristol fezes gases massagem',
+  baixa: 'baixa medicamento estoque' };
 const situacaoHist = (i) => (i.registro !== 'dose' ? '' : i.status === 'Pendente' ? 'Sem registro' : i.status);
 const dataCurta = (i) => `${i.data_hora.slice(8, 10)}/${i.data_hora.slice(5, 7)}`;
 /** "09/12/2026 13:40" → "202612091340" (para ordenar); vazio fica no fim. */
@@ -1631,7 +1668,7 @@ function desenharHistorico() {
   ];
   if (!r) return preencher(tela, topo, el('p', { class: 'nota' }, 'Carregando…'));
 
-  const itens = r.dias.flatMap((d) => [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao]);
+  const itens = r.dias.flatMap(itensDoDia);
   const seletor = (rotulo, valor, opcoes, mudou) => el('label', { class: 'campo-mini' }, rotulo,
     el('select', { onchange: (ev) => mudou(ev.target.value) },
       opcoes.map((o) => el('option', { value: o, selected: o === valor }, o))));
@@ -1693,7 +1730,7 @@ function desenharListaHist() {
     && (!palavras.length || palavras.every((p) => semAcento([BUSCA_TIPO[i.registro], i.remedio, i.dose, i.status, i.responsavel, i.observacao,
       i.registrado_por, i.valores ? Object.values(i.valores).join(' ') : ''].join(' ')).includes(p)));
   const sentido = hist.desc ? -1 : 1;
-  const todos = r.dias.flatMap((d) => [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao]);
+  const todos = r.dias.flatMap(itensDoDia);
   const filtrado = todos.filter(passa);
   const filtrando = !!tipo || Object.keys(hist.filtros).length || palavras.length;
   const nFiltros = Object.keys(hist.filtros).length;
@@ -1703,7 +1740,7 @@ function desenharListaHist() {
   let conteudo;
   if (hist.ordem === 'ocorreu') {     // agrupado por dia
     conteudo = [...r.dias].sort((a, b) => sentido * a.chave.localeCompare(b.chave)).map((d) => {
-      const itens = [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao].filter(passa).sort((a, b) => sentido * (a.ordem - b.ordem));
+      const itens = itensDoDia(d).filter(passa).sort((a, b) => sentido * (a.ordem - b.ordem));
       // resumo do dia: no Tudo, doses + hídrico + evacuação; nos filtros Doses, Hídrico e Evacuação, só o deles
       // (o dia sem nada desse tipo continua aparecendo, com o resumo: "Evacuação: nenhuma" também informa)
       const resumo = !nFiltros && !palavras.length ? resumoDia(d, tipo) : null;
@@ -1772,6 +1809,10 @@ function linhaHist(i, comData = false) {
   } else if (i.registro === 'sinais') {
     icone = '❤️';
     titulo = textoSinais(i);
+  } else if (i.registro === 'baixa') {
+    icone = '💊';
+    titulo = `${i.remedio} · ${i.dose}`;
+    detalhe = 'baixa de medicação';
   } else if (i.registro === 'hidrico') {
     icone = '💧';
     titulo = `${i.valores.sentido}: ${i.valores.volume_ml} ml · ${i.valores.tipo}`;
@@ -1824,6 +1865,7 @@ function abrirCorrecao(i) {
   const spec = {
     titulo: 'Corrigir: ' + base.titulo,
     acao: 'corrigir',
+    aoMudar: base.aoMudar,
     nota: `Lançado por ${i.registrado_por} em ${i.registrado_em}`
       + (i.editado_por && i.editado_por !== i.registrado_por ? ` · última edição: ${i.editado_por}` : '')
       + '. A linha é corrigida e fica guardado quem corrigiu.'
@@ -1849,10 +1891,12 @@ function abrirCorrecao(i) {
     // D21: o admin apaga (sinais, hídrico, evacuação, dose esporádica). A dose do horário só se corrige.
     extra: ehAdmin() && (i.registro !== 'dose' || i.esporadica) ? (voltar) => el('button', {
       class: 'btn-grande btn-nao btn-apagar', type: 'button', onclick: async () => {
-        const nome = { dose: `Dose esporádica de ${i.remedio}`, sinais: 'Sinais vitais', hidrico: `Hídrico (${i.valores.sentido})`, evacuacao: 'Evacuação' }[i.registro];
+        const nome = { dose: `Dose esporádica de ${i.remedio}`, sinais: 'Sinais vitais', hidrico: `Hídrico (${i.valores.sentido})`, evacuacao: 'Evacuação',
+          baixa: `Baixa de ${i.remedio} (${i.dose})` }[i.registro];
         const desc = `${nome} de ${dataCurta(i)} às ${i.hora}`;
         if (!(await perguntar({ titulo: 'Apagar este registro?',
-          texto: `${desc}, lançado por ${i.registrado_por}. Ele sai do app, do histórico e dos gráficos. `
+          texto: `${desc}, lançado por ${i.registrado_por}. Ele sai do app, do histórico e dos gráficos`
+            + (i.registro === 'baixa' ? ', e a quantidade volta para o estoque. ' : '. ')
             + 'Uma cópia completa fica guardada na aba log_registros da planilha.',
           sim: 'Apagar', nao: 'Cancelar', perigo: true }))) return;
         enfileirar('apagar', { registro: i.registro, id: i.id }, 'Apagar — ' + desc);
@@ -1860,7 +1904,9 @@ function abrirCorrecao(i) {
         voltar();
       } }, '🗑 Apagar registro') : null,
   };
-  preencher($('tela-historico'), formulario(spec, () => desenharHistorico(), original));
+  const form = formulario(spec, () => desenharHistorico(), original);
+  if (i.unidade) form.dataset.unidadeOriginal = i.unidade;   // baixa de um remédio que saiu do controle de estoque
+  preencher($('tela-historico'), form);
   window.scrollTo(0, 0);
 }
 
@@ -2726,6 +2772,8 @@ function desenharEstoque() {
       el('p', {}, 'Para controlar um medicamento, o admin preenche “Estoque contado em” no cadastro dele (Cadastros → Medicamentos).'),
       el('p', {}, 'Contado na mesma unidade da dose (comprimido, cápsula, sachê): cada dose marcada como administrada tira do estoque '
         + 'sozinha; corrigir ou apagar a dose devolve. Gotas e líquidos: conte em frasco e lance uma saída quando acabar um frasco.'),
+      el('p', {}, 'Baixa de medicação (Registrar → Baixa de medicação): quem dá o remédio escolhe o medicamento e diz quanto deu, '
+        + 'na unidade do estoque; sai do estoque na hora. Fica no Histórico (aba Baixas), onde o admin corrige ou apaga — e o estoque acompanha.'),
       el('p', {}, 'Saída manual: perda, caiu no chão, veio aberto, acabou o frasco. Entrada (compra) e contagem: só o admin. '
         + 'Contagem = “contei e tem N”: o saldo passa a ser N.'),
       r.sem_controle.length ? el('p', { class: 'nota' }, 'Sem estoque controlado: ' + r.sem_controle.join(', ') + '.') : null));
