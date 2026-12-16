@@ -110,6 +110,7 @@ const ACOES_ = {
   corrigir: corrigir_,
   apagar: apagar_,
   relatorio_evacuacao: relatorioEvacuacao_,
+  relatorio_hidrico: relatorioHidrico_,
   escala: escala_,
   escala_novo: escalaNovo_,
   escala_trocar: escalaTrocar_,
@@ -930,6 +931,38 @@ function relatorioEvacuacao_(u, dados) {
   if (primeiro) resposta.inicio = Utilities.formatDate(primeiro, tz, 'yyyy-MM-dd');
   if (ultFezes) resposta.ultima_fezes = Utilities.formatDate(ultFezes, tz, "yyyy-MM-dd'T'HH:mm");
   if (ultGases) resposta.ultimos_gases = Utilities.formatDate(ultGases, tz, "yyyy-MM-dd'T'HH:mm");
+  resposta.eventos.sort(function (a, b) { return a.data_hora < b.data_hora ? -1 : a.data_hora > b.data_hora ? 1 : 0; });
+  return resposta;
+}
+
+/**
+ * Balanço hídrico de um paciente para a tela Relatório (aba Hídrico): só o período pedido (dados.dias: 14, 30 ou 90),
+ * sem dias extras (não há média móvel). As contas (por dia, por turno, por tipo, saldo) são feitas no aparelho.
+ * Todos os perfis veem. Devolve { hoje, inicio (1º registro hídrico do paciente),
+ * eventos: [{ data_hora, sentido, tipo, volume_ml }] } em ordem de hora.
+ */
+function relatorioHidrico_(u, dados) {
+  const tz = fuso_();
+  const agora = new Date();
+  const pacientes = tabela_('paciente').linhas.filter(function (p) { return ativo_(p.ativo); });
+  const paciente = pacientes.filter(function (p) { return p.id === dados.paciente_id; })[0] || pacientes[0];
+  const dias = RELATORIO_DIAS.indexOf(Number(dados.dias)) >= 0 ? Number(dados.dias) : 30;
+  const hoje = chaveDiaDe_(agora, tz);
+  const desde = chaveDiaDe_(new Date(agora.getTime() - (dias - 1) * 864e5), tz);
+  const resposta = { ok: true, paciente_id: paciente ? paciente.id : '', dias: dias,
+    hoje: Utilities.formatDate(agora, tz, 'yyyy-MM-dd'), inicio: '', eventos: [] };
+  if (!paciente) return resposta;
+  let primeiro = null;
+  tabela_('hidrico').linhas.forEach(function (h) {
+    const quando = h.paciente_id === paciente.id && lerData_(h.data_hora, tz);
+    if (!quando || (h.sentido !== 'Entrada' && h.sentido !== 'Saída')) return;
+    if (!primeiro || quando < primeiro) primeiro = quando;
+    const chave = chaveDiaDe_(quando, tz);
+    if (chave < desde || chave > hoje) return;
+    resposta.eventos.push({ data_hora: Utilities.formatDate(quando, tz, "yyyy-MM-dd'T'HH:mm"),
+      sentido: h.sentido, tipo: String(h.tipo || '').trim() || 'Sem tipo', volume_ml: numero_(h.volume_ml) || 0 });
+  });
+  if (primeiro) resposta.inicio = Utilities.formatDate(primeiro, tz, 'yyyy-MM-dd');
   resposta.eventos.sort(function (a, b) { return a.data_hora < b.data_hora ? -1 : a.data_hora > b.data_hora ? 1 : 0; });
   return resposta;
 }
