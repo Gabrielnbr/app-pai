@@ -429,3 +429,5 @@ dialog.gaveta {
 .tabela-med th:first-child, .tabela-med td:first-child { text-align: left; }
 .tabela-med th { color: var(--suave); font-weight: 600; }
 .cartao-grafico .rolagem { overflow-x: auto; }
+.tabela-med td:last-child { white-space: nowrap; }
+@media (max-width: 480px) { .tabela-med { font-size: 0.82rem; } .tabela-med th, .tabela-med td { padding: 6px 4px; } }

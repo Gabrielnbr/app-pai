@@ -2508,7 +2508,7 @@ function secaoMedicamentosRel({ relatorio = '', escolher = false } = {}) {
   const g = el('div', { class: 'grafico grafico-baixo' }, el('canvas', { role: 'img' }));
   preencher(caixa, el('h3', {}, titulo), seletor, el('p', { class: 'nota' }, nota),
     el('div', { class: 'rolagem' }, el('table', { class: 'tabela-med' },
-      el('thead', {}, el('tr', {}, ['Medicamento', 'Doses', 'Se necessário', 'Total dado'].map((t) => el('th', {}, t)))),
+      el('thead', {}, el('tr', {}, ['Medicamento', 'Doses', 'Se nec.', 'Total'].map((t) => el('th', {}, t)))),
       el('tbody', {}, c.remedios.map((x) => el('tr', {},
         el('td', {}, x.nome), el('td', {}, String(x.doses)), el('td', {}, String(x.esporadicas)),
         el('td', {}, Object.entries(x.total).map(([u, q]) => doseTexto(numBr(q), u)).join(' + ') || '—')))))),
