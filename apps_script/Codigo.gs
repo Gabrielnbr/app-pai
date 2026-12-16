@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.23.0';
+const VERSAO = '0.24.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -47,7 +47,7 @@ const DESTAQUES_SINAIS = {      // T5: valores que aparecem em destaque no hist�
 // A aba administracao é sempre lida da planilha.
 const ABAS_EM_CACHE = ['acesso', 'paciente', 'equipe', 'medicamento', 'prescricao', 'prescricao_horario', 'escala',
   'especialidade', 'agenda_recorrente', 'unidade_concentracao', 'unidade_apresentacao', 'forma_farmaceutica',
-  'via_administracao', 'tipo_hidrico', 'local_evacuacao', 'cor_fezes'];
+  'via_administracao', 'tipo_hidrico', 'local_evacuacao', 'cor_fezes', 'funcao_medicamento'];
 const CACHE_MIN = 30;
 let MEMO_ = {};       // tabelas já lidas nesta execução
 let PLANILHA_ = null;
@@ -111,6 +111,9 @@ const ACOES_ = {
   apagar: apagar_,
   relatorio_evacuacao: relatorioEvacuacao_,
   relatorio_hidrico: relatorioHidrico_,
+  relatorio_medicamentos: relatorioMedicamentos_,
+  estoque: estoque_,
+  estoque_lancar: estoqueLancar_,
   escala: escala_,
   escala_novo: escalaNovo_,
   escala_trocar: escalaTrocar_,
@@ -130,7 +133,7 @@ const ACOES_ = {
 const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao',
   'corrigir', 'apagar', 'escala_novo', 'escala_trocar', 'escala_cancelar',
   'escala_alterar', 'cadastro_salvar', 'cadastro_ativo',
-  'cuidado_salvar', 'cuidado_ativo'];
+  'cuidado_salvar', 'cuidado_ativo', 'estoque_lancar'];
 
 /**
  * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
@@ -283,6 +286,10 @@ function montarHoje_(u) {
         texto: (nomeRemedio(meds[p.medicamento_id]) || p.medicamento_id) + ' — ' + doseTexto_(p.dose, p.unidade) +
           (p.via ? ' · ' + p.via : ''),
         posologia: p.posologia || '',
+        // 0.23.0: a quantidade vem da prescrição e pode ser mudada na hora (ex.: 40 → 60 gotas)
+        dose: String(p.dose || '').replace(',', '.'),
+        unidade: p.unidade || '',
+        unidades: unidadesDaEsporadica_(p, meds[p.medicamento_id]),
       };
     });
 
@@ -368,10 +375,15 @@ function registrarDose_(u, dados) {
   logRegistro_(u, comum.responsavel, 'dose', a.id, 'registrou', [remedioDoLog_(a.medicamento_id),
     'situação: ' + dados.status, 'hora: ' + Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
     comum.observacao ? 'obs: ' + textoLivre_(comum.observacao) : ''].filter(Boolean).join('; '));
+  estoqueDaDose_(u, a, dados.status);
   return { ok: true, recarregar: true };
 }
 
-/** Dose esporádica (se necessário): cria a linha já Administrado. dados: { prescricao_id, responsavel_id, data_hora?, observacao } */
+/**
+ * Dose esporádica (se necessário): cria a linha já Administrado.
+ * dados: { prescricao_id, responsavel_id, data_hora?, observacao, dose?, unidade? } — dose/unidade (0.23.0): a quantidade
+ * dada de fato; vazias = a da prescrição. A unidade só pode ser a da prescrição ou uma do próprio medicamento.
+ */
 function doseEsporadica_(u, dados) {
   if (semPermissao_(u)) return semPermissao_(u);
   const tz = fuso_();
@@ -383,20 +395,50 @@ function doseEsporadica_(u, dados) {
   const comum = validarRegistro_(u, dados, agora, tz);
   if (comum.erro) return { ok: false, erro: comum.erro };
   if (!comum.observacao) return { ok: false, erro: 'Escreva o motivo da dose (ex.: febre 38 °C, dor 6/10).' };
+  const q = quantidadeEsporadica_(p, dados);
+  if (q.erro) return { ok: false, erro: q.erro };
   const agoraTxt = Utilities.formatDate(agora, tz, 'dd/MM/yyyy HH:mm');
   const id = 'ADM-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10);
-  inserirLinhas_(tabela_('administracao'), [{
+  const linha = {
     id: id,
     paciente_id: p.paciente_id, prescricao_id: p.id, horario_id: '', medicamento_id: p.medicamento_id,
     data_hora_prevista: '', data_hora: Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'),
-    dose: p.dose, unidade: p.unidade, status: 'Administrado', responsavel_id: comum.responsavel.id,
+    dose: q.dose, unidade: q.unidade, status: 'Administrado', responsavel_id: comum.responsavel.id,
     observacao: textoLivre_(comum.observacao), origem: 'Manual',
     registrado_por: u.usuario, registrado_em: agoraTxt, editado_por: u.usuario, editado_em: agoraTxt,
-  }]);
+  };
+  inserirLinhas_(tabela_('administracao'), [linha]);
+  const prescrita = doseTexto_(p.dose, p.unidade);
+  const dada = doseTexto_(q.dose, q.unidade);
   logRegistro_(u, comum.responsavel, 'dose', id, 'lançou (se necessário)', [remedioDoLog_(p.medicamento_id),
+    'dose: ' + dada + (dada !== prescrita ? ' (prescrição: ' + prescrita + ')' : ''),
     'hora: ' + Utilities.formatDate(comum.quando, tz, 'dd/MM/yyyy HH:mm'), 'obs: ' + textoLivre_(comum.observacao)].join('; '));
+  estoqueDaDose_(u, linha, 'Administrado');
   return { ok: true, recarregar: true };
 }
+
+/** Unidades que a dose esporádica aceita: a da prescrição e as do medicamento (apresentação e concentração). */
+function unidadesDaEsporadica_(p, m) {
+  const lista = [];
+  [p.unidade, m && m.por_unidade, m && m.concentracao_unidade].forEach(function (x) {
+    if (x && lista.indexOf(x) < 0) lista.push(x);
+  });
+  return lista;
+}
+
+/** Quantidade de uma dose esporádica: { dose, unidade } (a da prescrição se vier vazia) ou { erro }. */
+function quantidadeEsporadica_(p, dados) {
+  const unidades = unidadesDaEsporadica_(p, indexar_(tabela_('medicamento').linhas)[p.medicamento_id]);
+  const unidade = String(dados.unidade || '').trim() || p.unidade;
+  if (unidades.indexOf(unidade) < 0) return { erro: 'Unidade inválida para este medicamento.' };
+  if (dados.dose === undefined || dados.dose === null || String(dados.dose).trim() === '') {
+    return { dose: p.dose, unidade: unidade };
+  }
+  const n = numero_(dados.dose);
+  if (!(n > 0) || n > DOSE_MAX) return { erro: 'Quantidade inválida (maior que zero, até ' + DOSE_MAX + ').' };
+  return { dose: n, unidade: unidade };
+}
+const DOSE_MAX = 10000;
 
 /** Regras comuns a todo registro de dose: responsável válido, hora não futura, limite retroativo, atraso com motivo. */
 function validarRegistro_(u, dados, agora, tz, exigirMotivoAtraso, semLimiteRetroativo, responsavelOriginal) {
@@ -676,6 +718,7 @@ function historico_(u, dados) {
     x.esporadica = !a.horario_id;
     x.prevista = prevista ? Utilities.formatDate(prevista, tz, 'HH:mm') : '';
     x.valores = { status: pendente ? '' : a.status };
+    if (x.esporadica) { x.valores.dose = ponto(a.dose); x.unidade = a.unidade || ''; }   // 0.23.0: corrige a quantidade
     dia.doses.push(x);
   });
 
@@ -825,6 +868,12 @@ function corrigir_(u, dados) {
   if (ehDose) {
     if (situacoes.indexOf(dados.status) < 0) return { ok: false, erro: 'Situação inválida.' };
     valores = { status: dados.status };
+    // esporádica (0.23.0): a quantidade dada também se corrige
+    if (!l.horario_id && dados.dose !== undefined && String(dados.dose).trim() !== '') {
+      const n = numero_(dados.dose);
+      if (!(n > 0) || n > DOSE_MAX) return { ok: false, erro: 'Quantidade inválida (maior que zero, até ' + DOSE_MAX + ').' };
+      valores.dose = n;
+    }
   } else {
     const c = CONFERIR_VALORES_[dados.registro](dados, l);
     if (c.erro) return { ok: false, erro: c.erro };
@@ -856,6 +905,7 @@ function corrigir_(u, dados) {
   gravarCampos_(t, l._linha, campos);
   logRegistro_(u, comum.responsavel, dados.registro, l.id, 'corrigiu',
     (ehDose ? remedioDoLog_(l.medicamento_id) + '; ' : '') + (mudancas.length ? mudancas.join('; ') : 'sem mudança nos valores'));
+  if (ehDose) estoqueDaDose_(u, l, 'correção');   // l já tem os valores novos (gravarCampos_ atualiza a linha lida)
   return ehDose ? { ok: true, recarregar: true } : { ok: true, id: l.id };
 }
 
@@ -891,6 +941,7 @@ function apagar_(u, dados) {
     (ehDose ? remedioDoLog_(l.medicamento_id) + '; ' : '') + copia);
   t.aba.deleteRow(l._linha);
   esquecerAba_(nomeAba);
+  if (ehDose) estoqueDaDose_(u, Object.assign({}, l, { status: 'Apagado' }), 'dose apagada');
   return ehDose ? { ok: true, recarregar: true }
     : { ok: true, id: l.id, quando: quando ? Utilities.formatDate(quando, tz, 'dd/MM/yyyy HH:mm') : '' };
 }
@@ -970,6 +1021,191 @@ function relatorioHidrico_(u, dados) {
   });
   if (primeiro) resposta.inicio = Utilities.formatDate(primeiro, tz, 'yyyy-MM-dd');
   resposta.eventos.sort(function (a, b) { return a.data_hora < b.data_hora ? -1 : a.data_hora > b.data_hora ? 1 : 0; });
+  return resposta;
+}
+
+// ---------------------------------------------------------------- Medicamentos: função e estoque (0.23.0)
+
+/**
+ * Estrutura nova dos medicamentos: abas funcao_medicamento e estoque_movimento, colunas novas do medicamento e a
+ * unidade "frasco" (estoque de líquido conta frascos). Confere a cada 6 h (a marca fica no cache).
+ */
+function garantirMedicamentos_() {
+  const cache = CacheService.getScriptCache();
+  if (cache.get('estrutura_med_0.23')) return;
+  abaAutomatica_('funcao_medicamento');
+  abaAutomatica_('estoque_movimento');
+  abaAutomatica_('unidade_apresentacao');
+  ['funcao', 'estoque_unidade', 'estoque_minimo'].forEach(function (c) { garantirColuna_('medicamento', c); });
+  // "frasco" uma vez só: se já existe (mesmo desativada pelo admin), não mexe
+  const ua = tabela_('unidade_apresentacao');
+  if (!ua.linhas.some(function (l) { return String(l.nome).toLowerCase() === 'frasco'; })) {
+    const id = idCad_('UAP', proximoNumero_(ua, 'UAP'));
+    inserirLinhas_(ua, [{ id: id, nome: 'frasco', ativo: true }]);
+    logCadastro_('sistema', 'unidade_apresentacao', id, 'Novo', 'Nome: frasco (para o estoque de líquidos)');
+  }
+  cache.put('estrutura_med_0.23', '1', 6 * 3600);
+}
+
+const mesmaUnidade_ = function (a, b) { return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase(); };
+const arredonda_ = function (n) { return Math.round(n * 1000) / 1000; };
+
+/** Saldo atual de um medicamento (soma das quantidades). */
+function saldoEstoque_(t, medicamentoId) {
+  return arredonda_(t.linhas.reduce(function (s, l) {
+    return l.medicamento_id === medicamentoId ? s + (numero_(l.quantidade) || 0) : s;
+  }, 0));
+}
+
+function novoMovimento_(t, u, m, tipo, quantidade, motivo, administracaoId) {
+  const tz = fuso_();
+  const agora = Utilities.formatDate(new Date(), tz, 'dd/MM/yyyy HH:mm');
+  const saldo = arredonda_(saldoEstoque_(t, m.id) + quantidade);
+  inserirLinhas_(t, [{
+    id: 'EST-' + Utilities.getUuid().replace(/-/g, '').slice(0, 10), medicamento_id: m.id, data_hora: "'" + agora,
+    tipo: tipo, quantidade: arredonda_(quantidade), unidade: m.estoque_unidade || '', saldo: saldo,
+    motivo: textoLivre_(String(motivo || '').slice(0, 500)), administracao_id: administracaoId || '',
+    usuario: u.usuario, registrado_em: "'" + agora,
+  }]);
+  return saldo;
+}
+
+/**
+ * Baixa automática: deixa o estoque coerente com a dose `a` (linha da administracao, já com os valores novos).
+ * Administrado e na mesma unidade do estoque (ex.: comprimido) → tira a dose; qualquer outra situação → devolve o que
+ * já tinha tirado. Compara com o que os movimentos dessa dose já somam, então corrigir duas vezes não tira duas vezes.
+ * Dose em gotas/ml com estoque em frasco não baixa sozinha (lança-se "acabou um frasco" na tela Estoque).
+ * Falha aqui nunca desfaz o registro da dose (só aparece no registro de execuções).
+ */
+function estoqueDaDose_(u, a, motivo) {
+  try {
+    const m = indexar_(tabela_('medicamento').linhas)[a.medicamento_id];
+    if (!m || !m.estoque_unidade) return;   // estoque não controlado: nada a fazer
+    const deve = a.status === 'Administrado' && mesmaUnidade_(a.unidade, m.estoque_unidade) ? -(numero_(a.dose) || 0) : 0;
+    abaAutomatica_('estoque_movimento');
+    const t = tabela_('estoque_movimento');
+    const ja = arredonda_(t.linhas.reduce(function (s, l) {
+      return l.administracao_id === a.id ? s + (numero_(l.quantidade) || 0) : s;
+    }, 0));
+    const dif = arredonda_(deve - ja);
+    if (!dif) return;
+    novoMovimento_(t, u, m, 'Dose', dif,
+      (dif < 0 ? 'Dose administrada' : 'Devolvido: ' + motivo) + ' · ' + doseTexto_(a.dose, a.unidade), a.id);
+  } catch (err) {
+    console.error('estoque: ' + err);
+  }
+}
+
+const TIPOS_ESTOQUE = ['Entrada', 'Saída', 'Contagem'];
+const ESTOQUE_SO_ADMIN = ['Entrada', 'Contagem'];   // enfermagem lança só a saída (acabou um frasco, caiu, estragou)
+const ESTOQUE_CONSUMO_DIAS = 14;
+const ESTOQUE_MOVIMENTOS = 20;
+
+/**
+ * Tela Estoque: cada medicamento ativo com estoque controlado (campo "Estoque contado em" no cadastro), o saldo,
+ * o consumo médio dos últimos 14 dias (doses e saídas) e os últimos movimentos. Todos os perfis veem.
+ */
+function estoque_(u) {
+  garantirListas_();
+  const tz = fuso_();
+  const agora = new Date();
+  const t = tabela_('estoque_movimento');
+  const prescricoes = tabela_('prescricao').linhas.filter(function (p) { return ativo_(p.ativo); });
+  const desde = agora.getTime() - ESTOQUE_CONSUMO_DIAS * 864e5;
+  const meds = tabela_('medicamento').linhas.filter(function (m) { return ativo_(m.ativo); });
+  const itens = meds.filter(function (m) { return m.estoque_unidade; }).map(function (m) {
+    const movs = t.linhas.filter(function (l) { return l.medicamento_id === m.id; });
+    let consumo = 0;
+    let primeiro = null;
+    movs.forEach(function (l) {
+      const q = numero_(l.quantidade) || 0;
+      const quando = lerData_(String(l.data_hora).replace(/^'/, ''), tz);   // a linha recém-gravada ainda tem o '
+      if (quando && (!primeiro || quando < primeiro)) primeiro = quando;
+      if ((l.tipo === 'Dose' || l.tipo === 'Saída') && quando && quando.getTime() >= desde) consumo -= q;   // devolução desconta
+    });
+    // consumo por dia: divide pelos dias com controle (até 14), para não subestimar quem começou há pouco
+    const diasBase = primeiro ? Math.min(ESTOQUE_CONSUMO_DIAS, Math.max(1, (agora - primeiro) / 864e5)) : 0;
+    const porDia = diasBase && consumo > 0 ? arredonda_(consumo / diasBase) : 0;
+    const saldo = saldoEstoque_(t, m.id);
+    const minimo = numero_(m.estoque_minimo) || 0;
+    return {
+      medicamento_id: m.id, nome: nomeRemedio_(m), unidade: m.estoque_unidade, saldo: saldo, minimo: minimo,
+      consumo_dia: porDia, dias_restantes: porDia > 0 && saldo > 0 ? Math.floor(saldo / porDia) : null,
+      situacao: saldo <= 0 ? 'Zerado' : minimo && saldo <= minimo ? 'Baixo' : 'OK',
+      baixa_automatica: prescricoes.some(function (p) { return p.medicamento_id === m.id && mesmaUnidade_(p.unidade, m.estoque_unidade); }),
+      funcao: m.funcao || '',
+      movimentos: movs.slice(-ESTOQUE_MOVIMENTOS).reverse().map(function (l) {
+        return { data_hora: String(l.data_hora).replace(/^'/, ''), tipo: l.tipo, quantidade: numero_(l.quantidade) || 0, saldo: l.saldo,
+          motivo: l.motivo || '', usuario: l.usuario || '' };
+      }),
+    };
+  }).sort(function (a, b) { return a.nome.localeCompare(b.nome); });
+  return {
+    ok: true, itens: itens,
+    sem_controle: meds.filter(function (m) { return !m.estoque_unidade; }).map(function (m) { return nomeRemedio_(m); }).sort(),
+    pode_lancar: PODE_REGISTRAR.indexOf(u.perfil) >= 0,
+    tipos: u.perfil === 'admin' ? TIPOS_ESTOQUE : PODE_REGISTRAR.indexOf(u.perfil) >= 0 ? ['Saída'] : [],
+  };
+}
+
+/**
+ * Lançamento manual. dados: { medicamento_id, tipo: Entrada|Saída|Contagem, quantidade, motivo }.
+ * Contagem = "contei e tem N": grava a diferença para o saldo ficar N. Saída e contagem pedem o motivo.
+ */
+function estoqueLancar_(u, dados) {
+  if (semPermissao_(u)) return semPermissao_(u);
+  garantirListas_();
+  const tipo = String(dados.tipo || '');
+  if (TIPOS_ESTOQUE.indexOf(tipo) < 0) return { ok: false, erro: 'Escolha entrada, saída ou contagem.' };
+  if (ESTOQUE_SO_ADMIN.indexOf(tipo) >= 0 && u.perfil !== 'admin') return { ok: false, erro: 'Só o admin lança ' + tipo.toLowerCase() + '.' };
+  const m = indexar_(tabela_('medicamento').linhas)[dados.medicamento_id];
+  if (!m || !ativo_(m.ativo)) return { ok: false, erro: 'Medicamento não encontrado.' };
+  if (!m.estoque_unidade) return { ok: false, erro: 'Este medicamento não tem estoque controlado (veja o cadastro).' };
+  const n = numero_(dados.quantidade);
+  if (n === null || isNaN(n) || n < 0 || (tipo !== 'Contagem' && n === 0) || n > 100000) {
+    return { ok: false, erro: 'Quantidade inválida.' };
+  }
+  const motivo = String(dados.motivo || '').trim();
+  if (tipo !== 'Entrada' && !motivo) return { ok: false, erro: 'Escreva o motivo (ex.: acabou um frasco, caiu no chão, contagem do mês).' };
+  const t = tabela_('estoque_movimento');
+  const quantidade = tipo === 'Entrada' ? n : tipo === 'Saída' ? -n : arredonda_(n - saldoEstoque_(t, m.id));
+  if (tipo === 'Contagem' && !quantidade) return Object.assign(estoque_(u), { mensagem: 'O saldo já era esse. Nada mudou.' });
+  const saldo = novoMovimento_(t, u, m, tipo, quantidade, motivo);
+  return Object.assign(estoque_(u), { mensagem: tipo + ' lançada. Saldo: ' + doseTexto_(String(saldo).replace('.', ','), m.estoque_unidade) + '.' });
+}
+
+/**
+ * Doses administradas no período (mesmos 14/30/90 dias do Relatório), com as funções de cada medicamento, para os
+ * blocos "Medicamentos ligados" do Relatório. As contas são feitas no aparelho. Todos os perfis veem.
+ */
+function relatorioMedicamentos_(u, dados) {
+  garantirListas_();
+  const tz = fuso_();
+  const agora = new Date();
+  const pacientes = tabela_('paciente').linhas.filter(function (p) { return ativo_(p.ativo); });
+  const paciente = pacientes.filter(function (p) { return p.id === dados.paciente_id; })[0] || pacientes[0];
+  const dias = RELATORIO_DIAS.indexOf(Number(dados.dias)) >= 0 ? Number(dados.dias) : 30;
+  const hoje = chaveDiaDe_(agora, tz);
+  const desde = chaveDiaDe_(new Date(agora.getTime() - (dias - 1) * 864e5), tz);
+  const meds = indexar_(tabela_('medicamento').linhas);
+  const resposta = { ok: true, dias: dias, hoje: Utilities.formatDate(agora, tz, 'yyyy-MM-dd'),
+    funcoes: tabela_('funcao_medicamento').linhas.filter(function (f) { return ativo_(f.ativo); })
+      .map(function (f) { return { nome: f.nome, relatorio: f.relatorio || '' }; }),
+    medicamentos: {}, doses: [] };
+  if (!paciente) return resposta;
+  tabela_('administracao').linhas.forEach(function (a) {
+    if (a.paciente_id !== paciente.id || a.status !== 'Administrado') return;
+    const quando = lerData_(a.data_hora, tz);
+    const chave = quando && chaveDiaDe_(quando, tz);
+    if (!chave || chave < desde || chave > hoje) return;
+    const m = meds[a.medicamento_id];
+    if (!resposta.medicamentos[a.medicamento_id]) {
+      resposta.medicamentos[a.medicamento_id] = { nome: nomeRemedio_(m) || a.medicamento_id, funcoes: listaNomes_(m && m.funcao) };
+    }
+    resposta.doses.push({ d: Utilities.formatDate(quando, tz, "yyyy-MM-dd'T'HH:mm"), m: a.medicamento_id,
+      q: numero_(a.dose) || 0, u: a.unidade || '', e: !a.horario_id });
+  });
+  resposta.doses.sort(function (x, y) { return x.d < y.d ? -1 : x.d > y.d ? 1 : 0; });
   return resposta;
 }
 
@@ -1294,11 +1530,16 @@ const CADASTROS_ = {
   // evacuação (0.17.0): onde foi o episódio e a cor das fezes; o registro guarda o nome
   local_evacuacao: { prefixo: 'LEV', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
   cor_fezes: { prefixo: 'COR', unico: 'nome', porNome: true, campos: { nome: 'texto!' } },
+  // função do medicamento (0.23.0): para que serve (pressão, intestino…) e a que relatório se liga
+  funcao_medicamento: { prefixo: 'FME', unico: 'nome', porNome: true,
+    campos: { nome: 'texto!', relatorio: 'lista:relatorio_funcao' } },
   equipe: { prefixo: 'EQP', unico: 'nome',
     campos: { nome: 'texto!', funcao: 'lista:funcao!', especialidade_id: 'id:especialidade', email: 'email' } },
   medicamento: { prefixo: 'MED', campos: { nome: 'texto!', principio_ativo: 'texto', concentracao_valor: 'numero',
     concentracao_unidade: 'nome:unidade_concentracao', por_quantidade: 'numero', por_unidade: 'nome:unidade_apresentacao',
-    forma: 'nome:forma_farmaceutica', observacao: 'texto' } },
+    forma: 'nome:forma_farmaceutica', observacao: 'texto',
+    // 0.23.0: funções (várias, "Pressão arterial, Dor") e estoque (vazio = não controla)
+    funcao: 'nomes:funcao_medicamento', estoque_unidade: 'nome:unidade_apresentacao', estoque_minimo: 'numero' } },
   prescricao: { prefixo: 'PRE', campos: { paciente_id: 'id:paciente!', medicamento_id: 'id:medicamento!',
     tipo: 'lista:tipo_prescricao!', dose: 'numero!', unidade: 'nome:unidade_concentracao|unidade_apresentacao!', via: 'nome:via_administracao!', posologia: 'texto',
     horarios: 'horarios', data_inicio: 'data!', data_fim: 'data', observacao: 'texto' },
@@ -1316,6 +1557,7 @@ const LISTAS_CAD_ = {
   dia_semana: DIAS_SEMANA,
   frequencia: Object.keys(SEMANAS_DA_FREQUENCIA),
   local: LOCAIS,
+  relatorio_funcao: ['Evacuação', 'Hídrico', 'Sinais vitais'],
 };
 
 const ROTULOS_CAD_ = {
@@ -1325,6 +1567,7 @@ const ROTULOS_CAD_ = {
   paciente_id: 'Paciente', medicamento_id: 'Medicamento', tipo: 'Tipo', dose: 'Dose', unidade: 'Unidade', via: 'Via',
   posologia: 'Orientação', horarios: 'Horários', data_inicio: 'Início', data_fim: 'Fim', profissional_id: 'Profissional',
   dia_semana: 'Dias da semana', frequencia: 'Repetir', sentido: 'Entrada ou saída', local: 'Local', hora_inicio: 'Início', hora_fim: 'Fim',
+  relatorio: 'Relatório ligado', estoque_unidade: 'Estoque contado em', estoque_minimo: 'Estoque mínimo',
 };
 
 /** Quem usa quem: não deixa desativar o que ainda é usado por um cadastro ativo. */
@@ -1337,7 +1580,9 @@ const DEPENDENTES_ = {
   unidade_concentracao: [['medicamento', 'concentracao_unidade', 'medicamento(s) ativo(s)', 'nome'],
     ['prescricao', 'unidade', 'prescrição(ões) ativa(s)', 'nome']],
   unidade_apresentacao: [['medicamento', 'por_unidade', 'medicamento(s) ativo(s)', 'nome'],
+    ['medicamento', 'estoque_unidade', 'medicamento(s) ativo(s)', 'nome'],
     ['prescricao', 'unidade', 'prescrição(ões) ativa(s)', 'nome']],
+  funcao_medicamento: [['medicamento', 'funcao', 'medicamento(s) ativo(s)', 'nomes']],   // vários nomes na célula
   forma_farmaceutica: [['medicamento', 'forma', 'medicamento(s) ativo(s)', 'nome']],
   via_administracao: [['prescricao', 'via', 'prescrição(ões) ativa(s)', 'nome']],
 };
@@ -1345,11 +1590,18 @@ const DEPENDENTES_ = {
 /** Algum cadastro ativo ainda usa esta linha? Devolve a mensagem, ou '' se ninguém usa. */
 function emUso_(nome, linha) {
   for (const d of DEPENDENTES_[nome] || []) {
-    const alvo = d[3] === 'nome' ? linha.nome : linha.id;
-    const n = tabela_(d[0]).linhas.filter(function (x) { return ativo_(x.ativo) && x[d[1]] === alvo; }).length;
+    const alvo = d[3] === 'nome' || d[3] === 'nomes' ? linha.nome : linha.id;
+    const n = tabela_(d[0]).linhas.filter(function (x) {
+      return ativo_(x.ativo) && (d[3] === 'nomes' ? listaNomes_(x[d[1]]).indexOf(alvo) >= 0 : x[d[1]] === alvo);
+    }).length;
     if (n) return 'Em uso por ' + n + ' ' + d[2] + '.';
   }
   return '';
+}
+
+/** "Pressão arterial, Dor" → ['Pressão arterial', 'Dor']. */
+function listaNomes_(texto) {
+  return String(texto || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
 }
 
 function soAdminCad_(u) {
@@ -1422,6 +1674,14 @@ function lerCampoCad_(tipo, bruto) {
     if (marcados.some(function (d) { return DIAS_SEMANA.indexOf(d) < 0; })) return { erro: 'dia da semana inválido' };
     return { valor: DIAS_SEMANA.filter(function (d) { return marcados.indexOf(d) >= 0; }).join(', ') };
   }
+  if (tipo.indexOf('nomes:') === 0) {   // vários nomes da lista, na ordem da aba: "Pressão arterial, Dor"
+    const marcados = listaNomes_(s);
+    const ativos = tabela_(tipo.slice(6)).linhas.filter(function (l) { return ativo_(l.ativo); })
+      .map(function (l) { return l.nome; });
+    const fora = marcados.filter(function (n) { return ativos.indexOf(n) < 0; })[0];
+    if (fora) return { erro: '"' + fora + '" não está na lista (cadastre em Cadastros)' };
+    return { valor: ativos.filter(function (n) { return marcados.indexOf(n) >= 0; }).join(', ') };
+  }
   if (tipo.indexOf('nome:') === 0) {
     const existe = tipo.slice(5).split('|').some(function (aba) {
       return tabela_(aba).linhas.some(function (l) { return ativo_(l.ativo) && l.nome === s; });
@@ -1443,7 +1703,7 @@ function conferirCadastro_(nome, campos, antigo) {
     const tipo = def.campos[k].replace('!', '');
     const obrigatorio = /!$/.test(def.campos[k]);
     // referência a item que ficou inativo depois: mantida se não mudou
-    const ref = tipo.indexOf('id:') === 0 || tipo.indexOf('nome:') === 0;
+    const ref = tipo.indexOf('id:') === 0 || tipo.indexOf('nome:') === 0 || tipo.indexOf('nomes:') === 0;
     const r = antigo && ref && String(campos[k] || '').trim() === antigo[k]
       ? { valor: antigo[k] } : lerCampoCad_(tipo, campos[k]);
     if (r.erro) return { erro: ROTULOS_CAD_[k] + ': ' + r.erro + '.' };
@@ -1458,6 +1718,8 @@ function conferirCadastro_(nome, campos, antigo) {
   }
   if (nome === 'medicamento' && !v.principio_ativo) v.principio_ativo = v.nome;   // vazio = o nome já é o princípio ativo
   if (nome === 'medicamento' && v.concentracao_valor && !v.concentracao_unidade) return { erro: 'Escolha a unidade de concentração.' };
+  if (nome === 'medicamento' && v.estoque_minimo && !v.estoque_unidade) return { erro: 'Estoque mínimo: escolha antes em que o estoque é contado.' };
+  if (nome === 'funcao_medicamento' && /,/.test(v.nome)) return { erro: 'Nome: sem vírgula (o medicamento guarda as funções separadas por vírgula).' };
   if (nome === 'prescricao') {
     if (v.tipo === 'Regular' && !v.horarios) return { erro: 'Prescrição regular: informe os horários (ex.: 08:00, 20:00).' };
     if (v.tipo === 'Esporádica') v.horarios = '';
@@ -1550,7 +1812,7 @@ function cadastroSalvar_(u, dados) {
   // o que mudou (comparando já no mesmo formato)
   const comoAntes = function (k) {
     const tipo = def.campos[k].replace('!', '');
-    if (/^(id|lista|nome):/.test(tipo)) return antigo[k] || '';
+    if (/^(id|lista|nome|nomes):/.test(tipo)) return antigo[k] || '';
     const r = lerCampoCad_(tipo, antigo[k]);
     return r.erro ? antigo[k] : r.valor;
   };
@@ -1740,6 +2002,10 @@ const ABAS_AUTOMATICAS_ = {
   tipo_hidrico: ['id', 'sentido', 'nome', 'ativo'],
   local_evacuacao: ['id', 'nome', 'ativo'],
   cor_fezes: ['id', 'nome', 'ativo'],
+  funcao_medicamento: ['id', 'nome', 'relatorio', 'ativo'],
+  // estoque (0.23.0): cada entrada/saída; o saldo é a soma. quantidade com sinal (+ entra, − sai); saldo = depois dela
+  estoque_movimento: ['id', 'medicamento_id', 'data_hora', 'tipo', 'quantidade', 'unidade', 'saldo', 'motivo',
+    'administracao_id', 'usuario', 'registrado_em'],
 };
 
 /** Valores com que a aba nasce (os que eram fixos no app até a 0.7). Depois, o admin acrescenta pela tela Cadastros. */
@@ -1756,10 +2022,15 @@ const SEMENTES_ = {
     .concat(['Urina', 'Vômito', 'Drenagem', 'Outro'].map(function (n) { return { sentido: 'Saída', nome: n }; })),
   local_evacuacao: ['Aparelho sanitário', 'Cama'],
   cor_fezes: ['Marrom', 'Amarelada', 'Esverdeada', 'Escura/Preta', 'Clara/Esbranquiçada', 'Com sangue'],   // fixas até a 0.16
+  funcao_medicamento: [
+    { nome: 'Pressão arterial', relatorio: 'Sinais vitais' }, { nome: 'Febre', relatorio: 'Sinais vitais' },
+    { nome: 'Dor', relatorio: '' }, { nome: 'Intestino (laxante)', relatorio: 'Evacuação' },
+    { nome: 'Gases', relatorio: 'Evacuação' }, { nome: 'Diurético', relatorio: 'Hídrico' }],
 };
 
 /** Cria as abas de listas que faltarem (confere a cada 6 h; a marca fica no cache). */
 function garantirListas_() {
+  garantirMedicamentos_();
   const cache = CacheService.getScriptCache();
   if (cache.get('estrutura_0.20')) return;
   Object.keys(SEMENTES_).forEach(function (nome) { abaAutomatica_(nome); });

@@ -444,3 +444,29 @@ dialog.gaveta {
 .cards-tres .destaque-numero { margin-bottom: 0; padding: 12px; }
 .cards-tres .destaque-numero strong { font-size: 1.35rem; white-space: nowrap; }
 @media (max-width: 380px) { .cards-tres .destaque-numero strong { font-size: 1.1rem; } }
+
+/* ---------------------------------------------------------------- dose esporádica e estoque (0.23.0) */
+.linha-dupla { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; margin-bottom: 14px; }
+.linha-dupla label { margin-bottom: 0; }
+.linha-dupla .ajuda { grid-column: 1 / -1; }
+.estoque-lista { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+.estoque-cartao { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; overflow-wrap: anywhere; }
+.estoque-cartao.alerta { border-color: var(--erro); }
+.estoque-cartao .nota { margin: 0; font-size: 0.88rem; }
+.estoque-saldo strong { font-size: 2rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.etiqueta-estoque { color: var(--erro); font-size: 0.8rem; font-weight: 700; white-space: nowrap; }
+.aviso-estoque { padding: 10px 14px; border: 1px solid var(--erro); border-radius: var(--raio); color: var(--erro); }
+.estoque-movs summary, .estoque-ajuda summary { cursor: pointer; font-weight: 600; }
+.estoque-movs ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; font-size: 0.88rem; }
+.estoque-movs li { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; align-items: baseline; }
+.estoque-movs .sai { color: var(--erro); }
+.estoque-movs .entra { color: var(--ok); }
+.estoque-ajuda { margin-top: 14px; padding: 14px 16px; font-size: 0.92rem; }
+.grafico-baixo { height: 220px; margin-top: 10px; }
+.tabela-med { border-collapse: collapse; width: 100%; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.tabela-med th, .tabela-med td { padding: 6px 8px; border-bottom: 1px solid var(--borda); text-align: right; }
+.tabela-med th:first-child, .tabela-med td:first-child { text-align: left; }
+.tabela-med th { color: var(--suave); font-weight: 600; }
+.cartao-grafico .rolagem { overflow-x: auto; }
+.tabela-med td:last-child { white-space: nowrap; }
+@media (max-width: 480px) { .tabela-med { font-size: 0.82rem; } .tabela-med th, .tabela-med td { padding: 6px 4px; } }
