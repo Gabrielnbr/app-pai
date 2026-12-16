@@ -207,6 +207,7 @@ const DESENHAR = {
   'tela-cadastros': () => { desenharCadastros(); carregarCadastros(); },
   'tela-relatorios': () => { desenharGraficos(); carregarRelatorio(); },
   'tela-envios': () => desenharEnvios(),
+  'tela-menu': () => desenharMenuGrade(),
 };
 
 // Cada tela tem um endereço próprio (…/app-pai/#escala), na mesma página: o "voltar" do aparelho volta de tela
@@ -214,6 +215,7 @@ const DESENHAR = {
 const ENDERECO = {
   'tela-hoje': 'hoje', 'tela-registrar': 'registrar', 'tela-historico': 'historico',
   'tela-escala': 'escala', 'tela-cadastros': 'cadastros', 'tela-envios': 'envios', 'tela-relatorios': 'relatorio',
+  'tela-menu': 'menu',
 };
 const telaDoEndereco = () => (location.hash === '#graficos' ? 'tela-relatorios'   // nome até a 0.21.0
   : Object.keys(ENDERECO).find((t) => location.hash === '#' + ENDERECO[t]));
@@ -312,6 +314,17 @@ for (const b of document.querySelectorAll('#dlg-menu [data-tela]')) {
   });
 }
 $('conexao').addEventListener('click', () => irPara('tela-envios'));
+
+// Página Menu (botão "Menu" embaixo): as mesmas telas do menu lateral, em grade de botões quadrados.
+// Sai da lista do menu lateral, então respeita o perfil do mesmo jeito (Cadastros só para o admin).
+function desenharMenuGrade() {
+  const itens = [...document.querySelectorAll('#dlg-menu [data-tela]')].filter((b) => !b.hidden);
+  preencher($('tela-menu'),
+    el('h2', { class: 'titulo-secao' }, 'Menu'),
+    el('div', { class: 'grade-menu' }, itens.map((b) => el('button', { class: 'botao-menu', type: 'button',
+      onclick: () => irPara(b.dataset.tela) },
+    el('span', { class: 'icone' }, b.querySelector('span').textContent), b.textContent.replace(b.querySelector('span').textContent, '')))));
+}
 
 // ---------------------------------------------------------------- login
 
@@ -918,8 +931,9 @@ function descreverSinais(d) {
 }
 
 const RODAPE_REGISTRO = [
-  { nome: 'responsavel_id', rotulo: 'Responsável', tipo: 'responsavel', meia: true },
-  { nome: 'data_hora', rotulo: 'Quando', tipo: 'datahora', meia: true },
+  // um embaixo do outro: lado a lado, no celular, a data e hora do "Quando" ficava cortada
+  { nome: 'responsavel_id', rotulo: 'Responsável', tipo: 'responsavel' },
+  { nome: 'data_hora', rotulo: 'Quando', tipo: 'datahora' },
   { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
 ];
 
@@ -1622,8 +1636,11 @@ function desenharListaHist() {
   if (hist.ordem === 'ocorreu') {     // agrupado por dia
     conteudo = [...r.dias].sort((a, b) => sentido * a.chave.localeCompare(b.chave)).map((d) => {
       const itens = [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao].filter(passa).sort((a, b) => sentido * (a.ordem - b.ordem));
-      if (!itens.length && filtrando) return null;
-      return [el('h3', { class: 'dia' }, rotuloDia(d)), filtrando ? null : resumoDia(d), el('div', { class: 'lista' }, itens.map((i) => linhaHist(i)))];
+      // resumo do dia: no Tudo, doses + hídrico + evacuação; nos filtros Doses, Hídrico e Evacuação, só o deles
+      // (o dia sem nada desse tipo continua aparecendo, com o resumo: "Evacuação: nenhuma" também informa)
+      const resumo = !nFiltros && !palavras.length ? resumoDia(d, tipo) : null;
+      if (!itens.length && filtrando && !resumo) return null;
+      return [el('h3', { class: 'dia' }, rotuloDia(d)), resumo, itens.length ? el('div', { class: 'lista' }, itens.map((i) => linhaHist(i))) : null];
     }).filter(Boolean);
   } else {                            // lista corrida, com a data em cada linha
     const chave = hist.ordem === 'lancado' ? (i) => chaveLancado(i.registrado_em) : (i) => i.responsavel || null;
@@ -1637,7 +1654,10 @@ function desenharListaHist() {
   preencher(caixa, conteudo.length ? conteudo : el('p', { class: 'nota' }, filtrando ? 'Nada com esses filtros.' : 'Nada registrado nesse período.'));
 }
 
-function resumoDia(d) {
+/** Resumo do dia; tipo = filtro do Histórico (null = Tudo). Sinais não têm resumo. */
+function resumoDia(d, tipo = null) {
+  if (tipo && !['dose', 'hidrico', 'evacuacao'].includes(tipo)) return null;
+  const mostra = (t) => !tipo || tipo === t;
   const conta = (s) => d.doses.filter((x) => x.status === s).length;
   const naoDadas = conta('Recusado') + conta('Não administrado');
   const semRegistro = conta('Pendente');
@@ -1645,13 +1665,13 @@ function resumoDia(d) {
     semRegistro ? `${semRegistro} sem registro` : ''].filter(Boolean).join(' · ');
   const saldo = (d.saldo_ml > 0 ? '+' : '') + d.saldo_ml;
   return el('div', { class: 'cartao resumo-dia' },
-    el('div', {}, el('strong', {}, 'Doses: '), d.doses.length ? doses : 'nenhuma'),
-    el('div', {}, el('strong', {}, 'Hídrico: '), d.hidrico.length
-      ? `entrou ${d.entrada_ml} ml · saiu ${d.saida_ml} ml · saldo ${saldo} ml` : 'sem lançamentos'),
-    el('div', {}, el('strong', {}, 'Evacuação: '), d.evacuacao.length ? [
+    mostra('dose') ? el('div', {}, el('strong', {}, 'Doses: '), d.doses.length ? doses : 'nenhuma') : null,
+    mostra('hidrico') ? el('div', {}, el('strong', {}, 'Hídrico: '), d.hidrico.length
+      ? `entrou ${d.entrada_ml} ml · saiu ${d.saida_ml} ml · saldo ${saldo} ml` : 'sem lançamentos') : null,
+    mostra('evacuacao') ? el('div', {}, el('strong', {}, 'Evacuação: '), d.evacuacao.length ? [
       `fezes ${d.evacuacao.filter((i) => i.valores.bristol).length}`,
       `gases ${d.evacuacao.filter((i) => i.valores.gases).length}`,
-      `massagem ${d.evacuacao.filter((i) => i.valores.massagem === 'Sim').length}`].join(' · ') : 'nenhuma'));
+      `massagem ${d.evacuacao.filter((i) => i.valores.massagem === 'Sim').length}`].join(' · ') : 'nenhuma') : null);
 }
 
 /** Sinais com os valores fora do normal (T5) em destaque. */

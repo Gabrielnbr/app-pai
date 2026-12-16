@@ -405,3 +405,16 @@ dialog.gaveta {
 .cards-dias { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .cards-dias .destaque-numero { margin-bottom: 0; }
 .nota-cards { margin: 6px 0 14px; font-size: 0.85rem; }
+
+/* ---------------------------------------------------------------- página Menu (botão de baixo): grade de botões quadrados */
+.grade-menu { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 12px; }
+.botao-menu {
+  aspect-ratio: 1;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  padding: 8px; font-size: 0.95rem; font-weight: 700; text-align: center; line-height: 1.2;
+  color: var(--texto); background: var(--cartao);
+  border: 1px solid var(--borda); border-radius: var(--raio);
+  cursor: pointer;
+}
+.botao-menu .icone { font-size: 2rem; }
+.botao-menu:active { border-color: var(--primaria); }
