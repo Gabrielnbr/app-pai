@@ -124,7 +124,7 @@ function cuidados_(u) {
 /**
  * Atendimentos (linhas da escala com turno Atendimento) que dá para ligar a um documento ou orientação: os que
  * estão valendo (Prevista), de ATENDIMENTOS_PASSADOS_DIAS atrás a ATENDIMENTOS_FUTUROS_DIAS à frente, do mais novo
- * para o mais antigo. Texto: "15/12/2026 14:00 · Dra. Ana (Neurologia) · Fora de casa".
+ * para o mais antigo. Texto: "15/12/2026 14:00 · Dra. Ana (Neurologia) · Fora de casa (Laboratório X)".
  * Um documento já ligado a uma linha que depois foi trocada ou cancelada continua mostrando essa linha.
  */
 function atendimentosParaLigar_(tz) {
@@ -138,10 +138,11 @@ function atendimentosParaLigar_(tz) {
     const esp = (espIdx[p.especialidade_id] || {}).nome || '';
     const hora = lerHorario_(e.hora_inicio) || '';
     const situacao = e.situacao && e.situacao !== 'Prevista' ? ' · ' + e.situacao : '';
+    const local = e.local && e.local_descricao ? e.local + ' (' + e.local_descricao + ')' : e.local;   // "Onde" da Escala (0.23)
     return {
       id: e.id, chave: chaveDia_(e.data) + hora, dia: chaveDia_(e.data), situacao: e.situacao,
       profissional_id: e.profissional_id || '', especialidade_id: p.especialidade_id || '',
-      texto: [String(e.data).slice(0, 10) + (hora ? ' ' + hora : ''), (p.nome || e.profissional_id) + (esp ? ' (' + esp + ')' : ''), e.local]
+      texto: [String(e.data).slice(0, 10) + (hora ? ' ' + hora : ''), (p.nome || e.profissional_id) + (esp ? ' (' + esp + ')' : ''), local]
         .filter(Boolean).join(' · ') + situacao,
     };
   }).filter(function (a) {

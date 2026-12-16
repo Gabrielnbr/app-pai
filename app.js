@@ -2852,7 +2852,8 @@ function secaoMedicamentosRel({ relatorio = '', escolher = false } = {}) {
   const r = relMed && relMed.r;
   const caixa = el('section', { class: 'cartao cartao-grafico' });
   const encher = (...filhos) => { preencher(caixa, ...filhos); return caixa; };
-  const titulo = escolher ? 'Medicamentos por função' : `Medicamentos ligados à ${relatorio.toLowerCase()}`;
+  const titulo = escolher ? 'Medicamentos por função'
+    : `Medicamentos ligados ${({ 'Hídrico': 'ao hídrico', 'Sinais vitais': 'aos sinais vitais' })[relatorio] || 'à ' + relatorio.toLowerCase()}`;
   if (!r) return encher( el('h3', {}, titulo), el('p', { class: 'nota' }, 'Carregando…'));
   let funcoes;
   let seletor = null;
