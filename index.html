@@ -84,6 +84,8 @@
     <section id="tela-cadastros" hidden></section>
     <section id="tela-envios" hidden></section>
     <section id="tela-menu" hidden></section>
+    <section id="tela-orientacoes" hidden></section>
+    <section id="tela-documentos" hidden></section>
   </main>
 
   <!-- Menu de baixo -->
@@ -142,6 +144,8 @@
       <button type="button" data-tela="tela-historico"><span>📋</span>Histórico</button>
       <button type="button" data-tela="tela-escala"><span>📅</span>Escala</button>
       <button type="button" data-tela="tela-relatorios"><span>📈</span>Relatório</button>
+      <button type="button" data-tela="tela-orientacoes"><span>🩺</span>Orientações médicas</button>
+      <button type="button" data-tela="tela-documentos"><span>📁</span>Documentos e exames</button>
       <button type="button" data-tela="tela-cadastros" data-admin><span>⚙️</span>Cadastros</button>
       <button type="button" data-tela="tela-envios"><span>📤</span>Envios e conexão</button>
     </nav>
@@ -161,6 +165,8 @@
 
   <div id="aviso" class="aviso" hidden></div>
 
+  <script>window.ENDERECO_INICIAL = location.hash;   // o app.js troca o endereço ao abrir; cuidados.js precisa do original</script>
   <script src="app.js?v=0.23.0"></script>
+  <script src="cuidados.js?v=0.23.0"></script>
 </body>
 </html>

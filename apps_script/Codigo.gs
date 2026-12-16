@@ -119,12 +119,18 @@ const ACOES_ = {
   cadastros: cadastros_,
   cadastro_salvar: cadastroSalvar_,
   cadastro_ativo: cadastroAtivo_,
+  // orientações médicas e documentos: no arquivo Cuidados.gs (chamadas por dentro de uma função, para não depender
+  // da ordem em que o Apps Script carrega os arquivos)
+  cuidados: function (u, d) { return cuidados_(u, d); },
+  cuidado_salvar: function (u, d) { return cuidadoSalvar_(u, d); },
+  cuidado_ativo: function (u, d) { return cuidadoAtivo_(u, d); },
 };
 
 /** Ações que gravam: rodam uma de cada vez (trava) e no máximo uma vez por `uid`. */
 const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao',
   'corrigir', 'apagar', 'escala_novo', 'escala_trocar', 'escala_cancelar',
-  'escala_alterar', 'cadastro_salvar', 'cadastro_ativo'];
+  'escala_alterar', 'cadastro_salvar', 'cadastro_ativo',
+  'cuidado_salvar', 'cuidado_ativo'];
 
 /**
  * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
