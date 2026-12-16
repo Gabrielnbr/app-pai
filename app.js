@@ -438,6 +438,8 @@ $('btn-sair').addEventListener('click', async () => {
   }))) return;
   try { await chamar('sair'); } catch (e) { /* sai do aparelho mesmo sem internet */ }
   for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO, CH_ESCALA, CH_RELATORIO]) gravarJson(ch, null);
+  gravarJson('saudepai.cuidados', null);   // orientações e documentos (cuidados.js)
+  if (typeof cuidados !== 'undefined') cuidados = null;
   relatorio = null;
   escalaDados = null;
   estado = null;
