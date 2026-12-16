@@ -14,6 +14,8 @@ const CH_RECUSADOS = 'saudepai.recusados';
 const CH_HISTORICO = 'saudepai.historico';
 const CH_ESCALA = 'saudepai.escala';
 const CH_RELATORIO = 'saudepai.relatorio';
+const CH_REL_HIDRICO = 'saudepai.relatorio_hidrico';
+const CH_ABA_REL = 'saudepai.relatorio_aba';
 
 const $ = (id) => document.getElementById(id);
 
@@ -206,7 +208,9 @@ const DESENHAR = {
   'tela-escala': () => { desenharEscala(); carregarEscala(); },
   'tela-cadastros': () => { desenharCadastros(); carregarCadastros(); },
   'tela-relatorios': () => { desenharGraficos(); carregarRelatorio(); },
+  'tela-estoque': () => { desenharEstoque(); carregarEstoque(); },
   'tela-envios': () => desenharEnvios(),
+  'tela-menu': () => desenharMenuGrade(),
 };
 
 // Cada tela tem um endereço próprio (…/app-pai/#escala), na mesma página: o "voltar" do aparelho volta de tela
@@ -214,6 +218,8 @@ const DESENHAR = {
 const ENDERECO = {
   'tela-hoje': 'hoje', 'tela-registrar': 'registrar', 'tela-historico': 'historico',
   'tela-escala': 'escala', 'tela-cadastros': 'cadastros', 'tela-envios': 'envios', 'tela-relatorios': 'relatorio',
+  'tela-menu': 'menu',
+  'tela-estoque': 'estoque',
 };
 const telaDoEndereco = () => (location.hash === '#graficos' ? 'tela-relatorios'   // nome até a 0.21.0
   : Object.keys(ENDERECO).find((t) => location.hash === '#' + ENDERECO[t]));
@@ -312,6 +318,17 @@ for (const b of document.querySelectorAll('#dlg-menu [data-tela]')) {
   });
 }
 $('conexao').addEventListener('click', () => irPara('tela-envios'));
+
+// Página Menu (botão "Menu" embaixo): as mesmas telas do menu lateral, em grade de botões quadrados.
+// Sai da lista do menu lateral, então respeita o perfil do mesmo jeito (Cadastros só para o admin).
+function desenharMenuGrade() {
+  const itens = [...document.querySelectorAll('#dlg-menu [data-tela]')].filter((b) => !b.hidden);
+  preencher($('tela-menu'),
+    el('h2', { class: 'titulo-secao' }, 'Menu'),
+    el('div', { class: 'grade-menu' }, itens.map((b) => el('button', { class: 'botao-menu', type: 'button',
+      onclick: () => irPara(b.dataset.tela) },
+    el('span', { class: 'icone' }, b.querySelector('span').textContent), b.textContent.replace(b.querySelector('span').textContent, '')))));
+}
 
 // ---------------------------------------------------------------- login
 
@@ -437,8 +454,15 @@ $('btn-sair').addEventListener('click', async () => {
     sim: 'Sair mesmo assim', nao: 'Ficar',
   }))) return;
   try { await chamar('sair'); } catch (e) { /* sai do aparelho mesmo sem internet */ }
-  for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO, CH_ESCALA, CH_RELATORIO]) gravarJson(ch, null);
+  for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO, CH_ESCALA, CH_RELATORIO, CH_REL_HIDRICO]) gravarJson(ch, null);
+  gravarJson('saudepai.cuidados', null);   // orientações e documentos (cuidados.js)
+  if (typeof cuidados !== 'undefined') cuidados = null;
+  gravarJson('saudepai.estoque', null);          // estoque e medicamentos do Relatório (0.23.0)
+  gravarJson('saudepai.relatorio_med', null);
+  estoqueDados = null;
+  relMed = null;
   relatorio = null;
+  relHidrico = null;
   escalaDados = null;
   estado = null;
   historico = null;
@@ -610,6 +634,7 @@ function abrirDose(tipo, dose) {
   for (const r of document.querySelectorAll('input[name="situacao"]')) r.checked = false;
 
   $('lbl-prescricao').hidden = !esporadica;
+  $('dose-quantidade').hidden = true;   // aparece quando escolhe o medicamento
   if (esporadica) {
     $('dose-prescricao').replaceChildren(
       el('option', { value: '' }, 'Escolha…'),
@@ -642,6 +667,15 @@ $('dlg-dose').addEventListener('close', () => fecharDose());
 $('dose-prescricao').addEventListener('change', () => {
   const p = estado.esporadicas.find((x) => x.id === $('dose-prescricao').value);
   $('dose-detalhe').textContent = p && p.posologia ? 'Orientação: ' + p.posologia : 'Medicamento “se necessário”. Escreva o motivo.';
+  // 0.23.0: quantidade da prescrição já preenchida; muda se deu mais ou menos (ex.: 40 → 60 gotas)
+  const comQtd = !!(p && p.dose !== undefined);
+  $('dose-quantidade').hidden = !comQtd;
+  if (!comQtd) return;
+  $('dose-qtd').value = p.dose;
+  const unidades = p.unidades && p.unidades.length ? p.unidades : [p.unidade];
+  $('dose-unidade').replaceChildren(...unidades.map((u) => el('option', { value: u }, u)));
+  $('dose-unidade').value = p.unidade;
+  $('dose-qtd-ajuda').textContent = `Prescrito: ${doseTexto(p.dose, p.unidade)}. Deu outra quantidade? É só mudar.`;
 });
 
 /** As mesmas regras do servidor, para avisar na hora (o servidor confere de novo). */
@@ -679,6 +713,13 @@ $('form-dose').addEventListener('submit', (ev) => {
     if (!dados.prescricao_id) return erro('Escolha o medicamento.');
     const p = estado.esporadicas.find((x) => x.id === dados.prescricao_id);
     descricao = `Dose esporádica: ${p.texto}`;
+    if (!$('dose-quantidade').hidden) {
+      const q = Number(String($('dose-qtd').value).replace(',', '.'));
+      if (!(q > 0)) return erro('Informe a quantidade dada (maior que zero).');
+      dados.dose = String(q);
+      dados.unidade = $('dose-unidade').value;
+      if (String(q) !== String(p.dose) || dados.unidade !== p.unidade) descricao += ` · dada: ${doseTexto(q, dados.unidade)}`;
+    }
   } else {
     dados.id = dose.id;
     if (tipo === 'dei') dados.status = 'Administrado';
@@ -770,6 +811,15 @@ function campo(c) {
       entrada = el('div', { class: 'grupo-botoes dias' }, DIAS_SEMANA.map((dia) => el('label', {},
         el('input', { type: 'checkbox', name: c.nome, value: dia, 'data-grupo': '1' }), el('span', {}, dia))));
       break;
+    case 'multi': {
+      // várias opções de uma lista (ex.: funções do medicamento); vai como "Pressão arterial, Dor"
+      const ops = typeof c.opcoes === 'function' ? c.opcoes() : c.opcoes;
+      entrada = ops.length
+        ? el('div', { class: 'grupo-botoes dias' }, ops.map((o) => el('label', {},
+          el('input', { type: 'checkbox', name: c.nome, value: o, 'data-grupo': '1' }), el('span', {}, o))))
+        : el('p', { class: 'nota' }, 'Nenhuma opção cadastrada ainda.');
+      break;
+    }
     case 'marcas':
       // caixas independentes (marca uma, várias ou nenhuma); cada uma grava "Sim"/"Não" no próprio nome
       entrada = el('div', { class: 'grupo-botoes marcas' },
@@ -795,7 +845,7 @@ function campo(c) {
       entrada = el('input', { id, name: c.nome, type: c.tipo || 'text', value: c.valor, placeholder: c.exemplo, autocomplete: c.autocomplete });
   }
   const rotulo = c.rotulo + (c.unidade ? ` (${c.unidade})` : '');
-  const grupo = c.tipo === 'botoes' || c.tipo === 'marcas' || c.tipo === 'dias';
+  const grupo = c.tipo === 'botoes' || c.tipo === 'marcas' || c.tipo === 'dias' || c.tipo === 'multi';
   const cx = el(grupo ? 'fieldset' : 'label', { class: 'campo' + (c.meia ? ' meia' : ''), 'data-se': c.se },
     grupo ? el('legend', {}, rotulo) : rotulo,
     entrada,
@@ -824,9 +874,11 @@ function formulario(spec, aoVoltar, inicial = null) {
     !grava ? el('p', { class: 'nota centro-texto' }, 'Molde para revisar os campos — ainda não grava.') : null,
     spec.extra ? spec.extra(voltar) : null);
   // Partes com "se": só aparecem com a marca ligada (ex.: Bristol só com Fezes); escondidas não vão no envio.
+  // "nome=valor": só com aquela opção marcada (ex.: onde, só com local = Fora de casa).
   const mostrarPartes = () => form.querySelectorAll('[data-se]').forEach((x) => {
-    const m = form.elements[x.dataset.se];
-    x.hidden = !(m && m.checked);
+    const [nome, valor] = x.dataset.se.split('=');
+    const m = form.elements[nome];
+    x.hidden = valor === undefined ? !(m && m.checked) : !(m && m.value === valor);
   });
   form.addEventListener('change', mostrarPartes);
   mostrarPartes();
@@ -846,9 +898,10 @@ function preencherForm(form, valores) {
   for (const [k, v] of Object.entries(valores)) {
     const c = form.elements[k];
     if (!c || v === undefined || v === null) continue;
-    if (c instanceof RadioNodeList && c[0] && c[0].dataset.grupo) {   // grupo de dias: "Terça, Quinta"
+    const grupo = c instanceof RadioNodeList ? (c[0] && c[0].dataset.grupo ? [...c] : null) : c.dataset && c.dataset.grupo ? [c] : null;
+    if (grupo) {   // grupo de caixas (dias, funções): "Terça, Quinta"
       const marcados = String(v).split(',').map((x) => x.trim());
-      for (const x of c) x.checked = marcados.includes(x.value);
+      for (const x of grupo) x.checked = marcados.includes(x.value);
     } else if (c.type === 'checkbox') c.checked = v === 'Sim';
     else c.value = v;   // em grupo de botões (rádio), marca a opção
   }
@@ -918,8 +971,9 @@ function descreverSinais(d) {
 }
 
 const RODAPE_REGISTRO = [
-  { nome: 'responsavel_id', rotulo: 'Responsável', tipo: 'responsavel', meia: true },
-  { nome: 'data_hora', rotulo: 'Quando', tipo: 'datahora', meia: true },
+  // um embaixo do outro: lado a lado, no celular, a data e hora do "Quando" ficava cortada
+  { nome: 'responsavel_id', rotulo: 'Responsável', tipo: 'responsavel' },
+  { nome: 'data_hora', rotulo: 'Quando', tipo: 'datahora' },
   { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
 ];
 
@@ -1114,6 +1168,20 @@ const CAD_UI = {
       { nome: 'forma', rotulo: 'Forma', tipo: 'lista', filtro: true, ordenar: true,
         opcoes: (l) => nomesLista(['forma_farmaceutica'], l.forma),
         ajuda: 'Falta uma unidade ou forma? Cadastre em Auxiliares.' },
+      // 0.23.0: função (liga o remédio aos relatórios) e estoque
+      { nome: 'funcao', rotulo: 'Função', tipo: 'multi', filtro: true, multi: true,
+        opcoes: (l) => nomesLista(['funcao_medicamento'], '').concat(String(l.funcao || '').split(', ')
+          .filter((f) => f && !nomesLista(['funcao_medicamento'], '').includes(f))),
+        ajuda: 'Para que serve (pode marcar mais de uma). Liga o remédio aos relatórios: ex.: Pressão arterial → Sinais vitais. '
+          + 'Falta uma função? Cadastre em Auxiliares → Funções.' },
+      { nome: '_secao_estoque', tipo: 'secao', rotulo: 'Estoque',
+        ajuda: 'Deixe vazio para não controlar. Comprimido, cápsula, sachê: baixa sozinha a cada dose dada (quando a dose da '
+          + 'prescrição está na mesma unidade). Gotas e líquidos: conte em frasco e lance "acabou um frasco" na tela Estoque.' },
+      { nome: 'estoque_unidade', rotulo: 'Estoque contado em', tipo: 'lista', meia: true, filtro: true,
+        opcoes: (l) => nomesLista(['unidade_apresentacao'], l.estoque_unidade),
+        ajuda: 'Trocar depois não converte o saldo: faça uma contagem.' },
+      { nome: 'estoque_minimo', rotulo: 'Estoque mínimo', tipo: 'numero', meia: true, noCartao: true,
+        ajuda: 'Abaixo disso, aparece como “baixo”.' },
       { nome: 'observacao', rotulo: 'Observação', tipo: 'area' },
     ],
   },
@@ -1202,6 +1270,17 @@ const CAD_UI = {
   local_evacuacao: { ...listaSimples('Locais da evacuação', 'local', '📍',
     'Desativar tira da lista; os registros antigos ficam como estão.'), feminino: false },
   cor_fezes: listaSimples('Cores das fezes', 'cor', '🎨', 'Cores que aparecem no campo Cor da evacuação.'),
+  funcao_medicamento: {
+    titulo: 'Funções', singular: 'função', feminino: true, auxiliar: true, icone: '🎯',
+    nota: 'Para que o medicamento serve. O relatório ligado mostra, nele, as doses dos remédios com essa função. '
+      + 'Nome em uso não muda: cadastre o novo e desative o antigo.',
+    cartao: (l) => l.nome,
+    campos: [
+      { nome: 'nome', rotulo: 'Nome', exemplo: 'Ex.: Pressão arterial', ordenar: true },
+      { nome: 'relatorio', rotulo: 'Relatório ligado', tipo: 'lista', filtro: true, ordenar: true,
+        opcoes: ['Evacuação', 'Hídrico', 'Sinais vitais'], ajuda: 'Vazio = só aparece no bloco “Medicamentos por função”.' },
+    ],
+  },
   tipo_hidrico: {
     titulo: 'Tipos de hídrico', singular: 'tipo de hídrico', icone: '🥤', auxiliar: true,
     nota: 'O que aparece em "O que entrou" (Entrada hídrica) e "O que saiu" (Saída hídrica). '
@@ -1216,9 +1295,9 @@ const CAD_UI = {
 
 /** O que cada cadastro é: [para que serve, onde aparece, de que outros cadastros depende]. */
 const SOBRE_CAD = {
-  medicamento: ['Cada remédio da casa: nome, princípio ativo e concentração.',
-    'Prescrições (qual remédio dar) e, por elas, as doses do Hoje e do Histórico.',
-    'Unid. de concentração, Unid. de apresentação e Formas.'],
+  medicamento: ['Cada remédio da casa: nome, princípio ativo, concentração, função e como se conta o estoque.',
+    'Prescrições (qual remédio dar) e, por elas, as doses do Hoje e do Histórico; Estoque; Relatório.',
+    'Unid. de concentração, Unid. de apresentação, Formas e Funções.'],
   prescricao: ['O que o médico mandou dar: remédio, dose, via, horários e período. É dela que saem as doses do dia.',
     'Hoje (doses e esporádicas) e Histórico.', 'Pacientes, Medicamentos, Unidades e Vias.'],
   equipe: ['Todas as pessoas que cuidam ou atendem (enfermagem, família, médicos, terapeutas) e o login de quem entra no app.',
@@ -1235,6 +1314,8 @@ const SOBRE_CAD = {
     'Registrar → Entrada hídrica e Saída hídrica.', ''],
   local_evacuacao: ['Onde foi o episódio: aparelho sanitário, cama…', 'Registrar → Evacuação (campo Onde).', ''],
   cor_fezes: ['Cor das fezes.', 'Registrar → Evacuação (campo Cor).', ''],
+  funcao_medicamento: ['Para que o remédio serve: pressão arterial, intestino, dor…',
+    'Medicamentos (campo Função) e Relatório (medicamentos ligados).', ''],
 };
 
 /** Texto que a pessoa vê de um campo (nome no lugar do id). */
@@ -1324,7 +1405,8 @@ function desenharCadastros() {
       seletor('Situação', cad.situacao, ['Ativos', 'Inativos', 'Todos'], (v) => { cad.situacao = v; desenharListaCad(); }),
       ui.campos.filter((c) => c.filtro).map((c) => {
         const valores = c.multi   // vários valores no campo ("Terça, Quinta"): filtra por cada um
-          ? DIAS_SEMANA.filter((dia) => linhas.some((l) => mostraCampo(c, l).split(', ').includes(dia)))
+          ? (c.nome === 'dia_semana' ? DIAS_SEMANA.filter((dia) => linhas.some((l) => mostraCampo(c, l).split(', ').includes(dia)))
+            : [...new Set(linhas.flatMap((l) => mostraCampo(c, l).split(', ')).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR')))
           : [...new Set(linhas.map((l) => mostraCampo(c, l)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
         return seletor(c.rotulo, filtros[c.nome] || 'Todos', ['Todos', ...valores], (v) => {
           if (v === 'Todos') delete filtros[c.nome]; else filtros[c.nome] = v;
@@ -1622,8 +1704,11 @@ function desenharListaHist() {
   if (hist.ordem === 'ocorreu') {     // agrupado por dia
     conteudo = [...r.dias].sort((a, b) => sentido * a.chave.localeCompare(b.chave)).map((d) => {
       const itens = [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao].filter(passa).sort((a, b) => sentido * (a.ordem - b.ordem));
-      if (!itens.length && filtrando) return null;
-      return [el('h3', { class: 'dia' }, rotuloDia(d)), filtrando ? null : resumoDia(d), el('div', { class: 'lista' }, itens.map((i) => linhaHist(i)))];
+      // resumo do dia: no Tudo, doses + hídrico + evacuação; nos filtros Doses, Hídrico e Evacuação, só o deles
+      // (o dia sem nada desse tipo continua aparecendo, com o resumo: "Evacuação: nenhuma" também informa)
+      const resumo = !nFiltros && !palavras.length ? resumoDia(d, tipo) : null;
+      if (!itens.length && filtrando && !resumo) return null;
+      return [el('h3', { class: 'dia' }, rotuloDia(d)), resumo, itens.length ? el('div', { class: 'lista' }, itens.map((i) => linhaHist(i))) : null];
     }).filter(Boolean);
   } else {                            // lista corrida, com a data em cada linha
     const chave = hist.ordem === 'lancado' ? (i) => chaveLancado(i.registrado_em) : (i) => i.responsavel || null;
@@ -1637,7 +1722,10 @@ function desenharListaHist() {
   preencher(caixa, conteudo.length ? conteudo : el('p', { class: 'nota' }, filtrando ? 'Nada com esses filtros.' : 'Nada registrado nesse período.'));
 }
 
-function resumoDia(d) {
+/** Resumo do dia; tipo = filtro do Histórico (null = Tudo). Sinais não têm resumo. */
+function resumoDia(d, tipo = null) {
+  if (tipo && !['dose', 'hidrico', 'evacuacao'].includes(tipo)) return null;
+  const mostra = (t) => !tipo || tipo === t;
   const conta = (s) => d.doses.filter((x) => x.status === s).length;
   const naoDadas = conta('Recusado') + conta('Não administrado');
   const semRegistro = conta('Pendente');
@@ -1645,13 +1733,13 @@ function resumoDia(d) {
     semRegistro ? `${semRegistro} sem registro` : ''].filter(Boolean).join(' · ');
   const saldo = (d.saldo_ml > 0 ? '+' : '') + d.saldo_ml;
   return el('div', { class: 'cartao resumo-dia' },
-    el('div', {}, el('strong', {}, 'Doses: '), d.doses.length ? doses : 'nenhuma'),
-    el('div', {}, el('strong', {}, 'Hídrico: '), d.hidrico.length
-      ? `entrou ${d.entrada_ml} ml · saiu ${d.saida_ml} ml · saldo ${saldo} ml` : 'sem lançamentos'),
-    el('div', {}, el('strong', {}, 'Evacuação: '), d.evacuacao.length ? [
+    mostra('dose') ? el('div', {}, el('strong', {}, 'Doses: '), d.doses.length ? doses : 'nenhuma') : null,
+    mostra('hidrico') ? el('div', {}, el('strong', {}, 'Hídrico: '), d.hidrico.length
+      ? `entrou ${d.entrada_ml} ml · saiu ${d.saida_ml} ml · saldo ${saldo} ml` : 'sem lançamentos') : null,
+    mostra('evacuacao') ? el('div', {}, el('strong', {}, 'Evacuação: '), d.evacuacao.length ? [
       `fezes ${d.evacuacao.filter((i) => i.valores.bristol).length}`,
       `gases ${d.evacuacao.filter((i) => i.valores.gases).length}`,
-      `massagem ${d.evacuacao.filter((i) => i.valores.massagem === 'Sim').length}`].join(' · ') : 'nenhuma'));
+      `massagem ${d.evacuacao.filter((i) => i.valores.massagem === 'Sim').length}`].join(' · ') : 'nenhuma') : null);
 }
 
 /** Sinais com os valores fora do normal (T5) em destaque. */
@@ -1715,12 +1803,16 @@ function specCorrecaoDose(i) {
   return {
     titulo: `${i.remedio} · ${i.dose}`,
     conferir: (d) => (!d.status ? 'Marque a situação.'
+      : d.dose !== undefined && !(Number(String(d.dose).replace(',', '.')) > 0) ? 'Informe a quantidade dada.'
       : (d.status !== 'Administrado' || i.esporadica) && !d.observacao ? 'Escreva o motivo na observação.' : ''),
     descrever: (d) => `${i.remedio} (${i.prevista || i.hora}): ${d.status}`,
     campos: [
       { nome: 'status', rotulo: 'Situação', tipo: 'botoes', opcoes: ['Administrado', 'Recusado', 'Não administrado'] },
+      // esporádica (0.23.0): a quantidade dada também se corrige
+      i.esporadica && i.valores.dose !== undefined
+        ? { nome: 'dose', rotulo: 'Quantidade dada', tipo: 'numero', unidade: i.unidade, min: 0 } : null,
       ...RODAPE_REGISTRO,
-    ],
+    ].filter(Boolean),
   };
 }
 
@@ -1914,12 +2006,14 @@ function gradeEscala(r) {
         falta ? '—' : ps.map((p) => p.nome.split(' ')[0]).join(', '));
     });
     const at = comAtend ? d.Atendimento.filter(passaEsc) : [];
-    return el('button', { type: 'button', class: 'grade-dia' + (d.chave === hoje ? ' hoje' : d.chave < hoje ? ' passou' : ''),
+    const choque = at.some((p) => choquesDoDia(d).has(p.id));
+    return el('button', { type: 'button', class: 'grade-dia' + (d.chave === hoje ? ' hoje' : d.chave < hoje ? ' passou' : '')
+      + (choque ? ' choque' : ''),
       'aria-label': rotuloDia(d), onclick: () => {
         verEsc.modo = 'lista'; verEsc.alvo = d.chave; verEsc.parte = d.chave < hoje ? 'passados' : 'proximos'; desenharEscala();
       } },
     el('span', { class: 'grade-num' }, d.data.slice(0, 2)), linhas,
-    at.length ? el('span', { class: 'grade-turno' }, `🩺 ${at.length}`) : null);
+    at.length ? el('span', { class: 'grade-turno' + (choque ? ' choque' : '') }, `🩺 ${at.length}` + (choque ? ' ⚠' : '')) : null);
   };
   return el('div', {},
     el('div', { class: 'grade-mes' },
@@ -1927,29 +2021,84 @@ function gradeEscala(r) {
       Array.from({ length: antes }, () => el('div', { class: 'grade-dia fora' })),
       r.dias.map(celula)),
     el('p', { class: 'nota' }, 'Em cima: diurno (07h–19h). Embaixo, em azul: noturno (19h–07h). — = ninguém escalado. '
-      + '🩺 = atendimentos. Apagados: dias que já passaram (o dia vira às 07h). Toque num dia para ver os detalhes e trocar.'));
+      + '🩺 = atendimentos; em vermelho com ⚠ = atendimentos com horário batendo. Apagados: dias que já passaram (o dia vira às 07h). Toque num dia para ver os detalhes e trocar.'));
 }
 
 function itemEscala(p, d, r) {
-  const texto = p.turno === 'Atendimento'
+  const atend = p.turno === 'Atendimento';
+  const texto = atend
     ? `${p.hora_inicio}–${p.hora_fim} · ${p.especialidade || 'Atendimento'} · ${p.nome} · ${p.local}`
+      + (p.local_descricao ? ` (${p.local_descricao})` : '')
     : `${p.turno}: ${p.nome}`;
   const mudando = fila().some((f) => f.acao.startsWith('escala_') && f.dados.id === p.id);
-  return el('div', { class: 'escala-item' },
+  const choque = atend && choquesDoDia(d).has(p.id);
+  const origem = [p.no_lugar_de ? `no lugar de ${p.no_lugar_de}` : '', p.remarcado_de ? `remarcado de ${p.remarcado_de}` : '']
+    .filter(Boolean).join(' · ');
+  return el('div', { class: 'escala-item' + (choque ? ' choque' : '') },
     el('div', {}, `${ICONE_TURNO[p.turno]} ${texto}`,
-      p.no_lugar_de ? el('div', { class: 'nota' }, `no lugar de ${p.no_lugar_de}` + (p.motivo ? ` · ${p.motivo}` : '')) : null,
+      choque ? el('div', { class: 'aviso-choque' }, '⚠ Horário batendo com outro atendimento') : null,
+      origem ? el('div', { class: 'nota' }, origem + (p.motivo ? ` · ${p.motivo}` : '')) : null,
       mudando ? el('div', { class: 'etiqueta-envio' }, '⬆ mudança a caminho') : null),
     r.pode_editar && !mudando ? el('div', { class: 'escala-acoes' },
-      el('button', { class: 'btn-link', type: 'button', onclick: () => abrirTroca(p, d, r) }, 'Trocar'),
+      atend ? el('button', { class: 'btn-link', type: 'button', onclick: () => abrirAlterar(p, d, r) }, 'Mudar')
+        : el('button', { class: 'btn-link', type: 'button', onclick: () => abrirTroca(p, d, r) }, 'Trocar'),
       el('button', { class: 'btn-link', type: 'button', onclick: () => abrirCancelar(p, d) }, 'Cancelar')) : null);
+}
+
+/** "HH:mm" → minutos. */
+const minutos = (h) => Number(h.slice(0, 2)) * 60 + Number(h.slice(3, 5));
+/** Dois horários se sobrepõem (um começa antes do outro terminar)? */
+const batem = (a, b) => minutos(a.hora_inicio) < minutos(b.hora_fim) && minutos(b.hora_inicio) < minutos(a.hora_fim);
+
+/** Ids dos atendimentos do dia com horário batendo com outro (médicos e terapeutas; enfermagem não entra). */
+function choquesDoDia(d) {
+  const ids = new Set();
+  const at = d.Atendimento.filter((p) => p.hora_inicio && p.hora_fim);
+  at.forEach((a, i) => at.slice(i + 1).forEach((b) => { if (batem(a, b)) { ids.add(a.id); ids.add(b.id); } }));
+  return ids;
+}
+
+/**
+ * Atendimento novo ou mudado bate com outro já na escala carregada? Avisa e deixa a pessoa decidir (a rotina muda:
+ * quem resolve o choque é quem administra). Devolve true para seguir.
+ */
+async function conferirChoque(r, dados, ignorarId) {
+  const dia = r.dias.find((x) => x.chave === dados.data.replace(/-/g, ''));
+  if (!dia || !dados.hora_inicio || !dados.hora_fim) return true;
+  const batendo = dia.Atendimento.filter((p) => p.id !== ignorarId && p.hora_inicio && p.hora_fim && batem(p, dados));
+  if (!batendo.length) return true;
+  return perguntar({
+    titulo: 'Horário batendo',
+    texto: 'Você está marcando atendimentos no mesmo horário: '
+      + batendo.map((p) => `${p.hora_inicio}–${p.hora_fim} ${p.nome} (${p.local})`).join('; ')
+      + '. Tem certeza que quer salvar? Os dois ficam em vermelho na escala até alguém resolver.',
+    sim: 'Salvar mesmo assim', nao: 'Voltar',
+  });
+}
+
+/** Local + onde (texto livre, só fora de casa), início e fim: campos comuns de atendimento. */
+const camposAtendimento = (rotuloSo = '') => [
+  { nome: 'local', rotulo: 'Local' + rotuloSo, tipo: 'botoes', opcoes: ['Em casa', 'Fora de casa'] },
+  { nome: 'local_descricao', rotulo: 'Onde', tipo: 'text', se: 'local=Fora de casa',
+    exemplo: 'Ex.: Laboratório X, Clínica Y', ajuda: 'Só o nome do lugar (laboratório, clínica, hospital…)' },
+  { nome: 'hora_inicio', rotulo: 'Início' + rotuloSo, tipo: 'time', meia: true },
+  { nome: 'hora_fim', rotulo: 'Fim' + rotuloSo, tipo: 'time', meia: true },
+];
+
+/** Confere local, onde, início e fim de um atendimento; devolve o texto do erro ou ''. */
+function erroAtendimento(d) {
+  if (!d.local) return 'Marque o local.';
+  if (d.local === 'Fora de casa' && !d.local_descricao) return 'Fora de casa: escreva onde (laboratório, clínica…).';
+  if (!d.hora_inicio || !d.hora_fim || d.hora_fim <= d.hora_inicio) return 'Informe o início e o fim (fim depois do início).';
+  return '';
 }
 
 function opcoesPessoas(lista) {
   return lista.map((e) => ({ valor: e.id, texto: `${e.nome} — ${e.especialidade || e.funcao}` }));
 }
 
-function formEscala(spec) {
-  preencher($('tela-escala'), formulario({ acao: 'escala', ...spec }, () => desenharEscala()));
+function formEscala(spec, inicial = null) {
+  preencher($('tela-escala'), formulario({ acao: 'escala', ...spec }, () => desenharEscala(), inicial));
   window.scrollTo(0, 0);
 }
 
@@ -1961,12 +2110,10 @@ function abrirNovoEscala(r) {
       { nome: 'data', rotulo: 'Dia', tipo: 'date', valor: dataIso(r.dias[0].data), ajuda: 'Noturno: o dia em que o plantão começa (19h)' },
       { nome: 'turno', rotulo: 'Turno', tipo: 'botoes', opcoes: ['Diurno', 'Noturno', 'Atendimento'] },
       { nome: 'profissional_id', rotulo: 'Quem', tipo: 'lista', opcoes: opcoesPessoas(pessoas) },
-      { nome: 'local', rotulo: 'Local (só atendimento)', tipo: 'botoes', opcoes: ['Em casa', 'Fora de casa'] },
-      { nome: 'hora_inicio', rotulo: 'Início (só atendimento)', tipo: 'time', meia: true },
-      { nome: 'hora_fim', rotulo: 'Fim (só atendimento)', tipo: 'time', meia: true },
+      ...camposAtendimento(' (só atendimento)'),
       { nome: 'motivo', rotulo: 'Observação', tipo: 'area' },
     ],
-    salvar: (form, erro, voltar) => {
+    salvar: async (form, erro, voltar) => {
       const d = dadosDoForm(form);
       if (!d.data) return erro('Escolha o dia.');
       if (!d.turno) return erro('Marque o turno.');
@@ -1977,8 +2124,11 @@ function abrirNovoEscala(r) {
         return erro(d.turno === 'Atendimento' ? 'Atendimento é de médico(a) ou terapeuta.' : 'Plantão é de técnico(a), enfermeiro(a) ou cuidador(a).');
       }
       if (d.turno === 'Atendimento') {
-        if (!d.local) return erro('Marque o local.');
-        if (!d.hora_inicio || !d.hora_fim || d.hora_fim <= d.hora_inicio) return erro('Informe o início e o fim (fim depois do início).');
+        const problema = erroAtendimento(d);
+        if (problema) return erro(problema);
+        if (!(await conferirChoque(r, d, ''))) return;
+      } else {
+        delete d.local; delete d.local_descricao; delete d.hora_inicio; delete d.hora_fim;
       }
       enfileirar('escala_novo', d, `Escala: ${d.turno} ${d.data.split('-').reverse().join('/')} · ${p.nome}`);
       avisar('Enviado ✓', 2);
@@ -2006,6 +2156,40 @@ function abrirTroca(p, d, r) {
       voltar();
     },
   });
+}
+
+/** Atendimento (médico ou terapeuta): o admin muda tudo de uma vez — dia, horário, profissional e local. */
+function abrirAlterar(p, d, r) {
+  formEscala({
+    titulo: `Mudar atendimento: ${p.nome}`,
+    nota: `${d.data}, ${p.hora_inicio}–${p.hora_fim}, ${p.local}. Mude o que precisar. Fica registrado como era, `
+      + 'como ficou e o motivo (nada é apagado). Para desmarcar, use Cancelar.',
+    campos: [
+      { nome: 'data', rotulo: 'Dia', tipo: 'date', valor: dataIso(d.data) },
+      { nome: 'profissional_id', rotulo: 'Profissional', tipo: 'lista', opcoes: opcoesPessoas(r.equipe_atendimento) },
+      ...camposAtendimento(),
+      { nome: 'motivo', rotulo: 'Motivo (obrigatório)', tipo: 'area' },
+    ],
+    salvar: async (form, erro, voltar) => {
+      const dados = dadosDoForm(form);
+      if (!dados.data) return erro('Escolha o dia.');
+      if (!dados.profissional_id) return erro('Escolha o profissional.');
+      const problema = erroAtendimento(dados);
+      if (problema) return erro(problema);
+      if (!dados.motivo) return erro('Escreva o motivo da mudança.');
+      if (dados.data === dataIso(d.data) && dados.profissional_id === p.profissional_id && dados.local === p.local
+        && (dados.local_descricao || '') === p.local_descricao && dados.hora_inicio === p.hora_inicio
+        && dados.hora_fim === p.hora_fim) return erro('Nada mudou.');
+      if (!(await conferirChoque(r, dados, p.id))) return;
+      const novo = r.equipe_atendimento.find((x) => x.id === dados.profissional_id) || p;
+      enfileirar('escala_alterar', { ...dados, id: p.id },
+        `Atendimento mudado: ${d.data} ${p.hora_inicio} ${p.nome} → ${dados.data.split('-').reverse().join('/')} `
+        + `${dados.hora_inicio} ${novo.nome}`);
+      avisar('Mudança enviada ✓', 2);
+      voltar();
+    },
+  }, { profissional_id: p.profissional_id, local: p.local, local_descricao: p.local_descricao || '',
+    hora_inicio: p.hora_inicio, hora_fim: p.hora_fim });
 }
 
 function abrirCancelar(p, d) {
@@ -2048,6 +2232,7 @@ const MEDIAS = [3, 5, 7, 10];
 const INTENSIDADES = ['Pouco', 'Médio', 'Muito'];
 
 async function carregarRelatorio() {
+  if (abaRel === 'hidrico') return carregarHidrico();
   const meu = ++pedidoRel;
   try {
     const r = await chamar('relatorio_evacuacao', { dias: diasRel });
@@ -2152,15 +2337,9 @@ function desenharGraficos() {
   if (!estado) return;
   const tela = $('tela-relatorios');
   graficos.splice(0).forEach((g) => g.destroy());
+  if (abaRel === 'hidrico') return desenharHidrico();
   const r = relatorio && relatorio.r;
-  const topo = [
-    el('h2', {}, 'Relatório'),
-    el('h3', { class: 'titulo-secao' }, 'Evacuação'),
-    el('div', { class: 'chips' }, [14, 30, 90].map((n) => el('button', {
-      type: 'button', class: 'chip' + (n === diasRel ? ' ativo' : ''),
-      onclick: () => { diasRel = n; avisar('Buscando…', 2); desenharGraficos(); carregarRelatorio(); },
-    }, `${n} dias`))),
-  ];
+  const topo = topoRelatorio();
   if (!r) return preencher(tela, topo, el('p', { class: 'nota' }, 'Carregando…'));
   if (!r.inicio) return preencher(tela, topo, el('p', { class: 'nota' }, 'Nenhuma evacuação registrada ainda.'));
 
@@ -2196,7 +2375,9 @@ function desenharGraficos() {
       el('h3', {}, 'Gases nos últimos 10 dias'),
       el('p', { class: 'nota' }, 'Episódios com gases por dia, pela intensidade marcada.'),
       g3),
-    tabela);
+    secaoMedicamentosRel({ relatorio: 'Evacuação' }),
+    tabela,
+    secaoMedicamentosRel({ escolher: true }));
 
   const meu = pedidoRel;
   carregarChartJs().then(() => {
@@ -2251,6 +2432,475 @@ function desenharGraficos() {
     for (const g of [g1, g2, g3]) preencher(g, el('p', { class: 'nota' }, 'Não deu para carregar o desenho do gráfico (sem internet?). Os números estão na tabela abaixo.'));
     tabela.open = true;
   });
+}
+
+// ---------------------------------------------------------------- Relatório: abas Evacuação | Hídrico
+
+const ABAS_REL = [['evacuacao', '🚽 Evacuação'], ['hidrico', '💧 Hídrico']];
+let abaRel = lerJson(CH_ABA_REL, 'evacuacao') === 'hidrico' ? 'hidrico' : 'evacuacao';
+let relHidrico = lerJson(CH_REL_HIDRICO, null);   // { r, quando }
+
+/** Título, abas (Evacuação | Hídrico) e período; o período vale para as duas abas. */
+function topoRelatorio() {
+  return [
+    el('h2', {}, 'Relatório'),
+    el('div', { class: 'chips hoje-abas duas', role: 'tablist' }, ABAS_REL.map(([k, rotulo]) => el('button', {
+      type: 'button', role: 'tab', 'aria-selected': String(k === abaRel), class: 'chip' + (k === abaRel ? ' ativo' : ''),
+      onclick: () => { if (k === abaRel) return; abaRel = k; gravarJson(CH_ABA_REL, k); desenharGraficos(); carregarRelatorio(); },
+    }, rotulo))),
+    el('div', { class: 'chips' }, [14, 30, 90].map((n) => el('button', {
+      type: 'button', class: 'chip' + (n === diasRel ? ' ativo' : ''),
+      onclick: () => { diasRel = n; avisar('Buscando…', 2); desenharGraficos(); carregarRelatorio(); },
+    }, `${n} dias`))),
+  ];
+}
+
+async function carregarHidrico() {
+  const meu = ++pedidoRel;
+  try {
+    const r = await chamar('relatorio_hidrico', { dias: diasRel });
+    if (meu !== pedidoRel) return;
+    if (r.ok) {
+      relHidrico = { r, quando: Date.now() };
+      gravarJson(CH_REL_HIDRICO, relHidrico);
+    } else if (!r.sair) avisar(r.erro, 6);
+  } catch (err) {
+    if (meu === pedidoRel) avisar(relHidrico ? 'Sem conexão: mostrando os últimos gráficos guardados.' : 'Sem conexão. Tente de novo.', 5);
+  }
+  if (meu === pedidoRel && telaAtual === 'tela-relatorios' && abaRel === 'hidrico') desenharGraficos();
+}
+
+const TURNOS_REL = ['00h–06h', '06h–12h', '12h–18h', '18h–24h'];
+/** Saídas que contam como urina (xixi), pelo nome do tipo em Cadastros → Auxiliares → Tipos do hídrico. */
+const ehUrina = (tipo) => /urina|xixi|papagaio|sonda|fralda|diurese|comadre/i.test(tipo);
+const comSinal = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toLocaleString('pt-BR');
+const ml = (n) => `${Math.round(n).toLocaleString('pt-BR')} ml`;
+
+/**
+ * Contas do balanço hídrico (dia = 00h–24h; turnos de 6 h pela hora do registro). Médias por turno: só dias
+ * completos (hoje fica de fora enquanto houver outro dia), dia sem registro conta 0.
+ */
+function contasHidrico(r) {
+  const primeiro = maior(somaDias(r.hoje, -(r.dias - 1)), r.inicio);
+  const dias = [];
+  for (let k = primeiro; k <= r.hoje; k = somaDias(k, 1)) dias.push(k);
+  const porDia = {};
+  for (const k of dias) porDia[k] = { dia: k, entrada: 0, saida: 0, urina: 0, turnosUrina: [0, 0, 0, 0], turnosEntrada: [0, 0, 0, 0] };
+  const tipos = { 'Entrada': {}, 'Saída': {} };
+  const nomesUrina = new Set();
+  const eventos = r.eventos.filter((e) => porDia[e.data_hora.slice(0, 10)] && tipos[e.sentido]);
+  for (const e of eventos) {
+    const d = porDia[e.data_hora.slice(0, 10)];
+    const t = Math.min(3, Math.floor(Number(e.data_hora.slice(11, 13)) / 6));
+    const v = e.volume_ml || 0;
+    const tp = tipos[e.sentido][e.tipo] || (tipos[e.sentido][e.tipo] = { ml: 0, n: 0 });
+    tp.ml += v; tp.n++;
+    if (e.sentido === 'Entrada') { d.entrada += v; d.turnosEntrada[t] += v; }
+    else {
+      d.saida += v;
+      if (ehUrina(e.tipo)) { d.urina += v; d.turnosUrina[t] += v; nomesUrina.add(e.tipo); }
+    }
+  }
+  const linhas = dias.map((k) => ({ ...porDia[k], saldo: porDia[k].entrada - porDia[k].saida }));
+  const completos = linhas.length > 1 ? linhas.slice(0, -1) : linhas;
+  const mediaTurno = (campo) => [0, 1, 2, 3].map((i) => Math.round(completos.reduce((s, l) => s + l[campo][i], 0) / completos.length));
+  const ordenar = (o) => Object.entries(o).map(([nome, v]) => ({ nome, ...v })).sort((a, b) => b.ml - a.ml);
+  return {
+    primeiro, linhas, diasCompletos: completos.length,
+    urina: eventos.filter((e) => e.sentido === 'Saída' && ehUrina(e.tipo)),
+    entradas: eventos.filter((e) => e.sentido === 'Entrada'),
+    nomesUrina: [...nomesUrina],
+    mediaUrina: mediaTurno('turnosUrina'), mediaEntrada: mediaTurno('turnosEntrada'),
+    tiposSaida: ordenar(tipos['Saída']), tiposEntrada: ordenar(tipos['Entrada']),
+  };
+}
+
+/** Cores do hídrico: entrada azul e saída laranja (1º e 2º categóricos); turnos numa escala de um azul (claro → escuro). */
+function coresHidrico() {
+  const cor = coresGraficos();
+  const escuro = matchMedia('(prefers-color-scheme: dark)').matches;
+  return { ...cor, entrada: cor.medias[0], saida: cor.medias[1],
+    turnos: escuro ? ['#1757ac', '#2370cd', '#519ced', '#b6d5f8'] : ['#84b9f3', '#338ced', '#1b64be', '#0e3d7e'],
+    acima: escuro ? 'rgba(51,140,237,0.22)' : 'rgba(37,125,224,0.16)',
+    abaixo: escuro ? 'rgba(231,102,36,0.26)' : 'rgba(244,114,48,0.2)' };
+}
+
+function cardNumero(titulo, valor, nota) {
+  return el('div', { class: 'cartao destaque-numero' }, el('span', { class: 'nota' }, titulo), el('strong', {}, valor),
+    el('span', { class: 'nota' }, nota));
+}
+
+function desenharHidrico() {
+  const tela = $('tela-relatorios');
+  const r = relHidrico && relHidrico.r;
+  const topo = topoRelatorio();
+  if (!r) return preencher(tela, topo, el('p', { class: 'nota' }, 'Carregando…'));
+  if (!r.inicio) return preencher(tela, topo, el('p', { class: 'nota' }, 'Nenhuma entrada ou saída hídrica registrada ainda.'));
+
+  const c = contasHidrico(r);
+  const hoje = c.linhas[c.linhas.length - 1];
+  const canvas = () => el('div', { class: 'grafico' }, el('canvas', { role: 'img' }));
+  const canvasBaixo = (n) => el('div', { class: 'grafico', style: `height:${Math.max(140, 56 + n * 40)}px` }, el('canvas', { role: 'img' }));
+  const g = { saldo: canvas(), urina: canvas(), urinaDia: canvas(), urinaMedia: canvas(), tiposSaida: canvasBaixo(c.tiposSaida.length),
+    entrada: canvas(), entradaDia: canvas(), entradaMedia: canvas(), tiposEntrada: canvasBaixo(c.tiposEntrada.length) };
+  const secao = (titulo, nota, grafico) => el('section', { class: 'cartao cartao-grafico' }, el('h3', {}, titulo), el('p', { class: 'nota' }, nota), grafico);
+  const semDados = (texto) => el('p', { class: 'nota' }, texto);
+  const notaMedia = c.diasCompletos === c.linhas.length
+    ? `Média de ${c.diasCompletos} ${c.diasCompletos === 1 ? 'dia' : 'dias'}.`
+    : `Média dos ${c.diasCompletos} ${c.diasCompletos === 1 ? 'dia completo' : 'dias completos'} (hoje fica de fora até acabar); dia sem registro conta 0.`;
+  const tabela = el('details', { class: 'cartao tabela-rel' },
+    el('summary', {}, 'Ver os números em tabela'),
+    el('div', { class: 'rolagem' }, el('table', {},
+      el('thead', {}, el('tr', {}, ['Dia', 'Entrada (ml)', 'Saída (ml)', 'Urina (ml)', 'Saldo (ml)', ...TURNOS_REL.map((t) => `Urina ${t}`)].map((t) => el('th', {}, t)))),
+      el('tbody', {}, [...c.linhas].reverse().map((l) => el('tr', {},
+        el('td', {}, diaMes(l.dia)), el('td', {}, String(l.entrada)), el('td', {}, String(l.saida)), el('td', {}, String(l.urina)),
+        el('td', {}, comSinal(l.saldo)), l.turnosUrina.map((v) => el('td', {}, String(v)))))))));
+
+  preencher(tela, topo,
+    el('p', { class: 'nota' }, `Atualizado às ${horaDe(relHidrico.quando)}. `,
+      el('button', { class: 'btn-link', type: 'button', onclick: () => { avisar('Atualizando…', 2); carregarRelatorio(); } }, 'Atualizar')),
+    el('div', { class: 'cards-tres' },
+      cardNumero('Entrada hoje', ml(hoje.entrada), 'até agora'),
+      cardNumero('Saída hoje', ml(hoje.saida), hoje.urina ? `urina: ${ml(hoje.urina)}` : 'até agora'),
+      cardNumero('Saldo hoje', `${comSinal(hoje.saldo)} ml`, hoje.saldo > 0 ? 'positivo: entrou mais' : hoje.saldo < 0 ? 'negativo: saiu mais' : 'empatado')),
+
+    el('h3', { class: 'titulo-secao' }, 'Balanço'),
+    secao('Saldo do dia: entrada − saída', 'Acima de zero: entrou mais do que saiu (positivo). Abaixo: saiu mais (negativo). Hoje ainda está acontecendo.', g.saldo),
+
+    el('h3', { class: 'titulo-secao' }, 'Urina'),
+    secao('Cada xixi ao longo do tempo', (c.nomesUrina.length ? `Cada ponto é uma saída de urina, em ml (tipos: ${c.nomesUrina.join(', ')}). Os picos mostram os maiores volumes.`
+      : 'Nenhuma saída de urina no período.') + ' Conta como urina a saída cujo tipo tem urina, xixi, papagaio, sonda, fralda, diurese ou comadre no nome.',
+    c.urina.length ? g.urina : semDados('Sem dados para desenhar.')),
+    secao('Urina por turno, dia a dia', 'Soma dos ml de cada turno de 6 horas. A altura da coluna é o total de urina do dia.',
+      c.urina.length ? g.urinaDia : semDados('Sem dados para desenhar.')),
+    secao('Em que turno faz mais xixi', `Urina por turno, em ml por dia. ${notaMedia}`, c.urina.length ? g.urinaMedia : semDados('Sem dados para desenhar.')),
+    secao('Saídas por tipo', 'Total no período, em ml, por onde saiu (papagaio, sonda de alívio, drenagem, vômito…).',
+      c.tiposSaida.length ? g.tiposSaida : semDados('Nenhuma saída no período.')),
+
+    el('h3', { class: 'titulo-secao' }, 'Entrada'),
+    secao('Cada entrada ao longo do tempo', 'Cada ponto é uma entrada hídrica (água, dieta, soro…), em ml.',
+      c.entradas.length ? g.entrada : semDados('Nenhuma entrada no período.')),
+    secao('Entrada por turno, dia a dia', 'Soma dos ml de cada turno de 6 horas. A altura da coluna é o total que entrou no dia.',
+      c.entradas.length ? g.entradaDia : semDados('Sem dados para desenhar.')),
+    secao('Em que turno entra mais líquido', `Entrada por turno, em ml por dia. ${notaMedia}`, c.entradas.length ? g.entradaMedia : semDados('Sem dados para desenhar.')),
+    secao('Entradas por tipo', 'Total no período, em ml, pelo que entrou.', c.tiposEntrada.length ? g.tiposEntrada : semDados('Nenhuma entrada no período.')),
+    secaoMedicamentosRel({ relatorio: 'Hídrico' }),
+    tabela);
+
+  const meu = pedidoRel;
+  carregarChartJs().then(() => {
+    if (meu !== pedidoRel || telaAtual !== 'tela-relatorios' || abaRel !== 'hidrico' || !g.saldo.isConnected) return;
+    const cor = coresHidrico();
+    const base = opcoesBase(cor);
+    const dica = (extra) => ({ ...base.plugins.tooltip, ...extra });
+    const rotulos = c.linhas.map((l) => diaMes(l.dia));
+    const novo = (alvo, config) => { if (alvo.isConnected && alvo.firstChild) graficos.push(new Chart(alvo.firstChild, config)); };
+
+    // saldo: uma linha; a área acima de zero em azul, abaixo em laranja
+    novo(g.saldo, {
+      type: 'line',
+      data: { labels: rotulos, datasets: [{ label: 'Saldo', data: c.linhas.map((l) => l.saldo), borderColor: cor.texto,
+        backgroundColor: cor.texto, borderWidth: 2, pointRadius: 3, pointHoverRadius: 6, tension: 0,
+        fill: { target: 'origin', above: cor.acima, below: cor.abaixo } }] },
+      options: opcoesBase(cor, {
+        plugins: { legend: { display: false }, tooltip: dica({ callbacks: {
+          label: (x) => `Saldo: ${comSinal(x.raw)} ml`,
+          afterLabel: (x) => { const l = c.linhas[x.dataIndex]; return `Entrada: ${ml(l.entrada)}\nSaída: ${ml(l.saida)}`; } } }) },
+        scales: { x: base.scales.x, y: { ...base.scales.y, beginAtZero: false, suggestedMin: 0, suggestedMax: 0, grace: '10%',
+          grid: { color: (ctx) => (ctx.tick.value === 0 ? cor.suave : cor.grade), lineWidth: (ctx) => (ctx.tick.value === 0 ? 1.5 : 1) },
+          ticks: { ...base.scales.y.ticks, callback: (v) => comSinal(v) } } },
+      }),
+    });
+
+    // cada registro no tempo: eixo x contínuo, com uma marca por dia
+    const inicioMs = new Date(c.primeiro + 'T00:00').getTime();
+    const fimMs = new Date(somaDias(r.hoje, 1) + 'T00:00').getTime();
+    const eixoTempo = { type: 'linear', min: inicioMs, max: fimMs, grid: { display: false },
+      afterBuildTicks: (eixo) => { eixo.ticks = c.linhas.map((l) => ({ value: new Date(l.dia + 'T00:00').getTime() })); },
+      ticks: { color: cor.suave, maxRotation: 0, autoSkipPadding: 12, callback: (v) => diaMes(new Date(v).toLocaleDateString('sv-SE')) } };
+    const noTempo = (alvo, eventos, rotulo, cr) => novo(alvo, {
+      type: 'line',
+      data: { datasets: [{ label: rotulo, data: eventos.map((e) => ({ x: new Date(e.data_hora).getTime(), y: e.volume_ml, t: e.data_hora, tipo: e.tipo })),
+        borderColor: cr, backgroundColor: cr, borderWidth: 2, pointRadius: 3.5, pointHoverRadius: 7, tension: 0 }] },
+      options: opcoesBase(cor, {
+        interaction: { mode: 'nearest', intersect: false, axis: 'x' },
+        plugins: { legend: { display: false }, tooltip: dica({ callbacks: {
+          title: () => '', label: (x) => `${diaMes(x.raw.t)} ${x.raw.t.slice(11, 16)} · ${ml(x.raw.y)} · ${x.raw.tipo}` } }) },
+        scales: { x: eixoTempo, y: { ...base.scales.y, title: { display: true, text: 'ml', color: cor.suave } } },
+      }),
+    });
+    noTempo(g.urina, c.urina, 'Urina', cor.saida);
+    noTempo(g.entrada, c.entradas, 'Entrada', cor.entrada);
+
+    // por turno, dia a dia: colunas empilhadas, um tom de azul por turno
+    const porTurnoDia = (alvo, campo) => novo(alvo, {
+      type: 'bar',
+      data: { labels: rotulos, datasets: TURNOS_REL.map((t, i) => ({ label: t, data: c.linhas.map((l) => l[campo][i]),
+        backgroundColor: cor.turnos[i], borderColor: cor.fundo, borderWidth: { top: 2 }, borderSkipped: 'start', maxBarThickness: 32 })) },
+      options: opcoesBase(cor, {
+        plugins: { ...base.plugins, tooltip: dica({ filter: (x) => x.raw > 0, callbacks: {
+          label: (x) => `${x.dataset.label}: ${ml(x.raw)}`,
+          footer: (itens) => itens.length ? `Total do dia: ${ml(c.linhas[itens[0].dataIndex][campo].reduce((a, b) => a + b, 0))}` : '' } }) },
+        scales: { x: { ...base.scales.x, stacked: true }, y: { ...base.scales.y, stacked: true } },
+      }),
+    });
+    porTurnoDia(g.urinaDia, 'turnosUrina');
+    porTurnoDia(g.entradaDia, 'turnosEntrada');
+
+    // média por turno: quatro colunas, nos mesmos tons dos turnos
+    const mediaTurno = (alvo, medias, oQue) => novo(alvo, {
+      type: 'bar',
+      data: { labels: TURNOS_REL, datasets: [{ label: oQue, data: medias, backgroundColor: cor.turnos, borderRadius: 4,
+        borderSkipped: 'start', maxBarThickness: 64 }] },
+      options: opcoesBase(cor, { plugins: { legend: { display: false },
+        tooltip: dica({ callbacks: { label: (x) => `${oQue}: ${ml(x.raw)} por dia, em média` } }) } }),
+    });
+    mediaTurno(g.urinaMedia, c.mediaUrina, 'Urina');
+    mediaTurno(g.entradaMedia, c.mediaEntrada, 'Entrada');
+
+    // por tipo: barras deitadas, do maior para o menor
+    const porTipo = (alvo, lista, cr) => {
+      const total = lista.reduce((s, t) => s + t.ml, 0) || 1;
+      novo(alvo, {
+        type: 'bar',
+        data: { labels: lista.map((t) => t.nome), datasets: [{ label: 'ml', data: lista.map((t) => t.ml), backgroundColor: cr,
+          borderRadius: 4, borderSkipped: 'start', maxBarThickness: 28 }] },
+        options: opcoesBase(cor, {
+          indexAxis: 'y',
+          interaction: { mode: 'index', intersect: false, axis: 'y' },
+          plugins: { legend: { display: false }, tooltip: dica({ callbacks: {
+            label: (x) => { const t = lista[x.dataIndex]; return `${ml(t.ml)} · ${t.n} ${t.n === 1 ? 'vez' : 'vezes'} · ${Math.round(100 * t.ml / total)}%`; } } }) },
+          scales: {
+            x: { beginAtZero: true, ticks: { color: cor.suave, precision: 0 }, grid: { color: cor.grade }, border: { display: false } },
+            y: { ticks: { color: cor.texto }, grid: { display: false } },
+          },
+        }),
+      });
+    };
+    porTipo(g.tiposSaida, c.tiposSaida, cor.saida);
+    porTipo(g.tiposEntrada, c.tiposEntrada, cor.entrada);
+  }).catch(() => {
+    if (!g.saldo.isConnected) return;
+    for (const x of Object.values(g)) preencher(x, el('p', { class: 'nota' }, 'Não deu para carregar o desenho do gráfico (sem internet?). Os números estão na tabela abaixo.'));
+    tabela.open = true;
+  });
+}
+
+// ---------------------------------------------------------------- Estoque de medicação (0.23.0)
+
+const CH_ESTOQUE = 'saudepai.estoque';
+let estoqueDados = lerJson(CH_ESTOQUE, null);   // { r, quando }
+let pedidoEstoque = 0;
+const numBr = (n) => String(Math.round(Number(n) * 100) / 100).replace('.', ',');
+
+async function carregarEstoque() {
+  const meu = ++pedidoEstoque;
+  try {
+    const r = await chamar('estoque');
+    if (meu !== pedidoEstoque) return;
+    if (r.ok) {
+      estoqueDados = { r, quando: Date.now() };
+      gravarJson(CH_ESTOQUE, estoqueDados);
+    } else if (!r.sair) avisar(r.erro, 6);
+  } catch (err) {
+    if (meu === pedidoEstoque) avisar(estoqueDados ? 'Sem conexão: mostrando o último estoque guardado.' : 'Sem conexão. Tente de novo.', 5);
+  }
+  if (meu === pedidoEstoque && telaAtual === 'tela-estoque' && !$('tela-estoque').querySelector('form')) desenharEstoque();
+}
+
+function desenharEstoque() {
+  if (!estado) return;
+  const tela = $('tela-estoque');
+  const r = estoqueDados && estoqueDados.r;
+  const topo = [el('h2', { class: 'titulo-secao' }, 'Estoque de medicação')];
+  if (!r) return preencher(tela, topo, el('p', { class: 'nota' }, 'Carregando…'));
+  const avisos = r.itens.filter((i) => i.situacao !== 'OK');
+  preencher(tela, topo,
+    el('p', { class: 'nota' }, `Atualizado às ${horaDe(estoqueDados.quando)}. `,
+      el('button', { class: 'btn-link', type: 'button', onclick: () => { avisar('Atualizando…', 2); carregarEstoque(); } }, 'Atualizar')),
+    avisos.length ? el('p', { class: 'aviso-estoque' }, '⚠️ ', avisos.map((i) => `${i.nome}: ${i.situacao.toLowerCase()}`).join(' · ')) : null,
+    r.itens.length ? el('div', { class: 'estoque-lista' }, r.itens.map((i) => cartaoEstoque(i, r)))
+      : el('p', { class: 'nota' }, 'Nenhum medicamento com estoque controlado ainda.'),
+    el('details', { class: 'cartao estoque-ajuda' },
+      el('summary', {}, 'Como funciona'),
+      el('p', {}, 'Para controlar um medicamento, o admin preenche “Estoque contado em” no cadastro dele (Cadastros → Medicamentos).'),
+      el('p', {}, 'Contado na mesma unidade da dose (comprimido, cápsula, sachê): cada dose marcada como administrada tira do estoque '
+        + 'sozinha; corrigir ou apagar a dose devolve. Gotas e líquidos: conte em frasco e lance uma saída quando acabar um frasco.'),
+      el('p', {}, 'Saída manual: perda, caiu no chão, veio aberto, acabou o frasco. Entrada (compra) e contagem: só o admin. '
+        + 'Contagem = “contei e tem N”: o saldo passa a ser N.'),
+      r.sem_controle.length ? el('p', { class: 'nota' }, 'Sem estoque controlado: ' + r.sem_controle.join(', ') + '.') : null));
+}
+
+function cartaoEstoque(i, r) {
+  const unidade = (n) => doseTexto(numBr(n), i.unidade);
+  return el('div', { class: 'cartao estoque-cartao' + (i.situacao === 'OK' ? '' : ' alerta') },
+    el('div', { class: 'cad-cartao-topo' }, el('strong', {}, i.nome),
+      i.situacao !== 'OK' ? el('span', { class: 'etiqueta-estoque' }, i.situacao) : null),
+    el('div', { class: 'estoque-saldo' }, el('strong', {}, numBr(i.saldo)), ' ', doseTexto(i.saldo, i.unidade).replace(/^\S+\s/, '')),
+    el('p', { class: 'nota' }, [
+      i.minimo ? `mínimo ${unidade(i.minimo)}` : '',
+      i.consumo_dia ? `gasta ~${unidade(i.consumo_dia)}/dia` : '',
+      i.dias_restantes !== null ? `dá para ~${i.dias_restantes} ${i.dias_restantes === 1 ? 'dia' : 'dias'}` : '',
+      i.baixa_automatica ? 'baixa sozinha a cada dose' : 'baixa manual (ex.: acabou um frasco)',
+    ].filter(Boolean).join(' · ')),
+    r.tipos.length ? el('div', { class: 'cad-acoes' }, r.tipos.map((t) => el('button', {
+      class: 'btn-link', type: 'button', onclick: () => abrirLancamento(i, t),
+    }, { 'Entrada': '+ Entrada', 'Saída': '− Saída', 'Contagem': '🔢 Contagem' }[t]))) : null,
+    i.movimentos.length ? el('details', { class: 'estoque-movs' },
+      el('summary', {}, 'Últimos movimentos'),
+      el('ul', {}, i.movimentos.map((m) => el('li', {},
+        el('span', {}, `${m.data_hora.slice(0, 5)} ${m.data_hora.slice(11, 16)}`),
+        el('strong', { class: m.quantidade < 0 ? 'sai' : 'entra' }, (m.quantidade > 0 ? '+' : '') + numBr(m.quantidade)),
+        el('span', {}, `${m.tipo}${m.motivo ? ' — ' + m.motivo : ''} · ${m.usuario}`))))) : null);
+}
+
+/** Entrada, saída ou contagem: vai direto ao servidor (precisa de internet), como os cadastros. */
+function abrirLancamento(i, tipo) {
+  const uid = novoUid();   // o mesmo em cada tentativa: reenviar não lança duas vezes
+  const spec = {
+    titulo: `${tipo}: ${i.nome}`,
+    acao: 'estoque_lancar',
+    nota: `Saldo agora: ${doseTexto(numBr(i.saldo), i.unidade)}.`,
+    campos: [
+      { nome: 'quantidade', rotulo: tipo === 'Contagem' ? 'Quantos tem agora' : 'Quantidade', tipo: 'numero', unidade: i.unidade, min: 0,
+        valor: tipo === 'Saída' && i.unidade === 'frasco' ? '1' : '' },
+      { nome: 'motivo', rotulo: tipo === 'Entrada' ? 'Observação (opcional)' : 'Motivo', tipo: 'area',
+        ajuda: { 'Entrada': 'Ex.: compra na farmácia, doação.', 'Saída': 'Ex.: acabou um frasco, caiu no chão, veio aberto.',
+          'Contagem': 'Ex.: contagem do mês, conferência do plantão.' }[tipo] },
+    ],
+    salvar: async (form, erro, voltar) => {
+      const d = dadosDoForm(form);
+      const n = Number(String(d.quantidade).replace(',', '.'));
+      if (d.quantidade === '' || isNaN(n) || n < 0 || (tipo !== 'Contagem' && n === 0)) return erro('Informe a quantidade.');
+      if (tipo !== 'Entrada' && !d.motivo) return erro('Escreva o motivo.');
+      const botao = form.querySelector('button[type=submit]');
+      botao.disabled = true;
+      botao.textContent = 'Salvando…';
+      try {
+        const r = await chamar('estoque_lancar', { medicamento_id: i.medicamento_id, tipo, quantidade: String(n), motivo: d.motivo, uid });
+        if (r.repetido) { voltar(); carregarEstoque(); return; }
+        if (!r.ok) return erro(r.erro);
+        estoqueDados = { r, quando: Date.now() };
+        gravarJson(CH_ESTOQUE, estoqueDados);
+        avisar(r.mensagem || 'Lançado ✓', 4);
+        voltar();
+      } catch (err) {
+        erro('Sem conexão: não foi lançado. Tente de novo.');
+      } finally {
+        botao.disabled = false;
+        botao.textContent = 'Salvar';
+      }
+    },
+  };
+  preencher($('tela-estoque'), formulario(spec, () => desenharEstoque()));
+  window.scrollTo(0, 0);
+}
+
+// ---------------------------------------------------------------- Relatório: medicamentos ligados (0.23.0)
+//
+// Cada função de medicamento pode estar ligada a um relatório (Evacuação, Hídrico, Sinais vitais). O bloco
+// secaoMedicamentosRel({ relatorio }) mostra, dentro desse relatório, as doses administradas dos remédios com essas
+// funções; secaoMedicamentosRel({ escolher: true }) deixa escolher qualquer função. Use nos outros relatórios também.
+
+const CH_REL_MED = 'saudepai.relatorio_med';
+let relMed = lerJson(CH_REL_MED, null);   // { r, quando }
+let pedidoRelMed = 0;
+let funcaoRelMed = '';
+let tentativaRelMed = { dias: 0, quando: 0 };   // sem conexão, não tenta de novo a cada desenho
+
+async function carregarRelMed() {
+  const meu = ++pedidoRelMed;
+  const dias = diasRel;
+  tentativaRelMed = { dias, quando: Date.now() };
+  try {
+    const r = await chamar('relatorio_medicamentos', { dias });
+    if (meu !== pedidoRelMed) return;
+    if (r.ok) {
+      relMed = { r, quando: Date.now() };
+      gravarJson(CH_REL_MED, relMed);
+    }
+  } catch (err) { /* sem conexão: fica o guardado */ }
+  if (meu === pedidoRelMed && telaAtual === 'tela-relatorios') desenharGraficos();
+}
+
+/** Doses do período agrupadas por remédio e por dia, só dos remédios com uma das funções. */
+function contasRelMed(r, funcoes) {
+  const porRemedio = {};
+  const porDia = {};
+  for (const d of r.doses) {
+    const m = r.medicamentos[d.m];
+    if (!m || !m.funcoes.some((f) => funcoes.includes(f))) continue;
+    const x = porRemedio[d.m] || (porRemedio[d.m] = { id: d.m, nome: m.nome, doses: 0, esporadicas: 0, total: {} });
+    x.doses++;
+    if (d.e) x.esporadicas++;
+    if (d.q) x.total[d.u] = (x.total[d.u] || 0) + d.q;
+    const k = d.d.slice(0, 10);
+    (porDia[k] = porDia[k] || {})[d.m] = (porDia[k][d.m] || 0) + 1;
+  }
+  const remedios = Object.values(porRemedio).sort((a, b) => b.doses - a.doses);
+  const dias = [];
+  for (let k = somaDias(r.hoje, -(r.dias - 1)); k <= r.hoje; k = somaDias(k, 1)) dias.push(k);
+  return { remedios, dias, porDia };
+}
+
+function secaoMedicamentosRel({ relatorio = '', escolher = false } = {}) {
+  const fresco = relMed && relMed.r.dias === diasRel && Date.now() - relMed.quando < 120000;
+  if (!fresco && (tentativaRelMed.dias !== diasRel || Date.now() - tentativaRelMed.quando > 120000)) {
+    tentativaRelMed = { dias: diasRel, quando: Date.now() };
+    setTimeout(() => carregarRelMed(), 0);
+  }
+  const r = relMed && relMed.r;
+  const caixa = el('section', { class: 'cartao cartao-grafico' });
+  const encher = (...filhos) => { preencher(caixa, ...filhos); return caixa; };
+  const titulo = escolher ? 'Medicamentos por função'
+    : `Medicamentos ligados ${({ 'Hídrico': 'ao hídrico', 'Sinais vitais': 'aos sinais vitais' })[relatorio] || 'à ' + relatorio.toLowerCase()}`;
+  if (!r) return encher( el('h3', {}, titulo), el('p', { class: 'nota' }, 'Carregando…'));
+  let funcoes;
+  let seletor = null;
+  if (escolher) {
+    const nomes = r.funcoes.map((f) => f.nome);
+    if (!nomes.includes(funcaoRelMed)) funcaoRelMed = nomes[0] || '';
+    funcoes = funcaoRelMed ? [funcaoRelMed] : [];
+    seletor = el('label', { class: 'campo-mini' }, 'Função',
+      el('select', { onchange: (ev) => { funcaoRelMed = ev.target.value; desenharGraficos(); } },
+        nomes.map((n) => el('option', { value: n, selected: n === funcaoRelMed }, n))));
+  } else {
+    funcoes = r.funcoes.filter((f) => f.relatorio === relatorio).map((f) => f.nome);
+  }
+  const nota = escolher ? `Doses administradas nos últimos ${r.dias} dias dos remédios com a função escolhida.`
+    : funcoes.length ? `Doses administradas nos últimos ${r.dias} dias dos remédios com função ${funcoes.join(', ')}.`
+      : 'Nenhuma função ligada a este relatório. Ligue em Cadastros → Auxiliares → Funções.';
+  if (!funcoes.length) return encher( el('h3', {}, titulo), seletor, el('p', { class: 'nota' }, nota));
+  const c = contasRelMed(r, funcoes);
+  if (!c.remedios.length) {
+    return encher( el('h3', {}, titulo), seletor, el('p', { class: 'nota' }, nota),
+      el('p', { class: 'nota' }, 'Nenhuma dose administrada no período. (O remédio precisa ter a função marcada no cadastro.)'));
+  }
+  const g = el('div', { class: 'grafico grafico-baixo' }, el('canvas', { role: 'img' }));
+  preencher(caixa, el('h3', {}, titulo), seletor, el('p', { class: 'nota' }, nota),
+    el('div', { class: 'rolagem' }, el('table', { class: 'tabela-med' },
+      el('thead', {}, el('tr', {}, ['Medicamento', 'Doses', 'Se nec.', 'Total'].map((t) => el('th', {}, t)))),
+      el('tbody', {}, c.remedios.map((x) => el('tr', {},
+        el('td', {}, x.nome), el('td', {}, String(x.doses)), el('td', {}, String(x.esporadicas)),
+        el('td', {}, Object.entries(x.total).map(([u, q]) => doseTexto(numBr(q), u)).join(' + ') || '—')))))),
+    g);
+  const meu = pedidoRel;
+  carregarChartJs().then(() => {
+    if (meu !== pedidoRel || !g.isConnected) return;
+    const cor = coresGraficos();
+    graficos.push(new Chart(g.firstChild, {
+      type: 'bar',
+      data: { labels: c.dias.map(diaMes), datasets: c.remedios.map((x, k) => ({
+        label: x.nome, data: c.dias.map((d) => (c.porDia[d] || {})[x.id] || 0),
+        backgroundColor: cor.medias[k % cor.medias.length], borderColor: cor.fundo, borderWidth: { top: 2 },
+        borderSkipped: 'start', maxBarThickness: 32 })) },
+      options: opcoesBase(cor, { scales: {
+        x: { stacked: true, ticks: { color: cor.suave, maxRotation: 0, autoSkipPadding: 8 }, grid: { display: false } },
+        y: { stacked: true, beginAtZero: true, ticks: { color: cor.suave, precision: 0 }, grid: { color: cor.grade }, border: { display: false } },
+      } }),
+    }));
+  }).catch(() => { if (g.isConnected) preencher(g, el('p', { class: 'nota' }, 'Sem o desenho do gráfico (sem internet?). Os números estão na tabela.')); });
+  return caixa;
 }
 
 // ---------------------------------------------------------------- início

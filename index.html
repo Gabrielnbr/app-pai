@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>Saúde do Pai</title>
-  <link rel="stylesheet" href="estilo.css?v=0.22.0">
+  <link rel="stylesheet" href="estilo.css?v=0.24.0">
 </head>
 <body>
   <header class="topo">
@@ -81,8 +81,12 @@
     <section id="tela-historico" hidden></section>
     <section id="tela-escala" hidden></section>
     <section id="tela-relatorios" hidden></section>
+    <section id="tela-estoque" hidden></section>
     <section id="tela-cadastros" hidden></section>
     <section id="tela-envios" hidden></section>
+    <section id="tela-menu" hidden></section>
+    <section id="tela-orientacoes" hidden></section>
+    <section id="tela-documentos" hidden></section>
   </main>
 
   <!-- Menu de baixo -->
@@ -91,6 +95,7 @@
     <button type="button" data-tela="tela-registrar"><span>✍️</span>Registrar</button>
     <button type="button" data-tela="tela-historico"><span>📋</span>Histórico</button>
     <button type="button" data-tela="tela-cadastros" data-admin><span>⚙️</span>Cadastros</button>
+    <button type="button" data-tela="tela-menu"><span>🔲</span>Menu</button>
   </nav>
 
   <!-- Formulário único para Administrado / Não administrado / Dose esporádica -->
@@ -108,6 +113,16 @@
       <label id="lbl-prescricao">Medicamento
         <select id="dose-prescricao"></select>
       </label>
+      <!-- Dose esporádica (0.23.0): vem com a quantidade da prescrição; dá para mudar na hora -->
+      <div id="dose-quantidade" class="linha-dupla" hidden>
+        <label>Quantidade dada
+          <input id="dose-qtd" type="number" inputmode="decimal" step="any" min="0">
+        </label>
+        <label>Unidade
+          <select id="dose-unidade"></select>
+        </label>
+        <span id="dose-qtd-ajuda" class="ajuda"></span>
+      </div>
       <label>Responsável
         <select id="dose-responsavel"></select>
       </label>
@@ -140,6 +155,9 @@
       <button type="button" data-tela="tela-historico"><span>📋</span>Histórico</button>
       <button type="button" data-tela="tela-escala"><span>📅</span>Escala</button>
       <button type="button" data-tela="tela-relatorios"><span>📈</span>Relatório</button>
+      <button type="button" data-tela="tela-orientacoes"><span>🩺</span>Orientações médicas</button>
+      <button type="button" data-tela="tela-documentos"><span>📁</span>Documentos e exames</button>
+      <button type="button" data-tela="tela-estoque"><span>📦</span>Estoque</button>
       <button type="button" data-tela="tela-cadastros" data-admin><span>⚙️</span>Cadastros</button>
       <button type="button" data-tela="tela-envios"><span>📤</span>Envios e conexão</button>
     </nav>
@@ -159,6 +177,8 @@
 
   <div id="aviso" class="aviso" hidden></div>
 
-  <script src="app.js?v=0.22.0"></script>
+  <script>window.ENDERECO_INICIAL = location.hash;   // o app.js troca o endereço ao abrir; cuidados.js precisa do original</script>
+  <script src="app.js?v=0.24.0"></script>
+  <script src="cuidados.js?v=0.24.0"></script>
 </body>
 </html>
