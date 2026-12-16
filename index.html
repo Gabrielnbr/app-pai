@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>Saúde do Pai</title>
-  <link rel="stylesheet" href="estilo.css?v=0.22.0">
+  <link rel="stylesheet" href="estilo.css?v=0.23.0">
 </head>
 <body>
   <header class="topo">
@@ -81,6 +81,7 @@
     <section id="tela-historico" hidden></section>
     <section id="tela-escala" hidden></section>
     <section id="tela-relatorios" hidden></section>
+    <section id="tela-estoque" hidden></section>
     <section id="tela-cadastros" hidden></section>
     <section id="tela-envios" hidden></section>
   </main>
@@ -108,6 +109,16 @@
       <label id="lbl-prescricao">Medicamento
         <select id="dose-prescricao"></select>
       </label>
+      <!-- Dose esporádica (0.23.0): vem com a quantidade da prescrição; dá para mudar na hora -->
+      <div id="dose-quantidade" class="linha-dupla" hidden>
+        <label>Quantidade dada
+          <input id="dose-qtd" type="number" inputmode="decimal" step="any" min="0">
+        </label>
+        <label>Unidade
+          <select id="dose-unidade"></select>
+        </label>
+        <span id="dose-qtd-ajuda" class="ajuda"></span>
+      </div>
       <label>Responsável
         <select id="dose-responsavel"></select>
       </label>
@@ -140,6 +151,7 @@
       <button type="button" data-tela="tela-historico"><span>📋</span>Histórico</button>
       <button type="button" data-tela="tela-escala"><span>📅</span>Escala</button>
       <button type="button" data-tela="tela-relatorios"><span>📈</span>Relatório</button>
+      <button type="button" data-tela="tela-estoque"><span>📦</span>Estoque</button>
       <button type="button" data-tela="tela-cadastros" data-admin><span>⚙️</span>Cadastros</button>
       <button type="button" data-tela="tela-envios"><span>📤</span>Envios e conexão</button>
     </nav>
@@ -159,6 +171,6 @@
 
   <div id="aviso" class="aviso" hidden></div>
 
-  <script src="app.js?v=0.22.0"></script>
+  <script src="app.js?v=0.23.0"></script>
 </body>
 </html>
