@@ -405,3 +405,8 @@ dialog.gaveta {
 .cards-dias { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .cards-dias .destaque-numero { margin-bottom: 0; }
 .nota-cards { margin: 6px 0 14px; font-size: 0.85rem; }
+/* Relatório hídrico: três números lado a lado (entrada, saída, saldo de hoje) */
+.cards-tres { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+.cards-tres .destaque-numero { margin-bottom: 0; padding: 12px; }
+.cards-tres .destaque-numero strong { font-size: 1.35rem; white-space: nowrap; }
+@media (max-width: 380px) { .cards-tres .destaque-numero strong { font-size: 1.1rem; } }

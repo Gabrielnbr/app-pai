@@ -14,6 +14,8 @@ const CH_RECUSADOS = 'saudepai.recusados';
 const CH_HISTORICO = 'saudepai.historico';
 const CH_ESCALA = 'saudepai.escala';
 const CH_RELATORIO = 'saudepai.relatorio';
+const CH_REL_HIDRICO = 'saudepai.relatorio_hidrico';
+const CH_ABA_REL = 'saudepai.relatorio_aba';
 
 const $ = (id) => document.getElementById(id);
 
@@ -437,8 +439,9 @@ $('btn-sair').addEventListener('click', async () => {
     sim: 'Sair mesmo assim', nao: 'Ficar',
   }))) return;
   try { await chamar('sair'); } catch (e) { /* sai do aparelho mesmo sem internet */ }
-  for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO, CH_ESCALA, CH_RELATORIO]) gravarJson(ch, null);
+  for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO, CH_ESCALA, CH_RELATORIO, CH_REL_HIDRICO]) gravarJson(ch, null);
   relatorio = null;
+  relHidrico = null;
   escalaDados = null;
   estado = null;
   historico = null;
@@ -2048,6 +2051,7 @@ const MEDIAS = [3, 5, 7, 10];
 const INTENSIDADES = ['Pouco', 'Médio', 'Muito'];
 
 async function carregarRelatorio() {
+  if (abaRel === 'hidrico') return carregarHidrico();
   const meu = ++pedidoRel;
   try {
     const r = await chamar('relatorio_evacuacao', { dias: diasRel });
@@ -2152,15 +2156,9 @@ function desenharGraficos() {
   if (!estado) return;
   const tela = $('tela-relatorios');
   graficos.splice(0).forEach((g) => g.destroy());
+  if (abaRel === 'hidrico') return desenharHidrico();
   const r = relatorio && relatorio.r;
-  const topo = [
-    el('h2', {}, 'Relatório'),
-    el('h3', { class: 'titulo-secao' }, 'Evacuação'),
-    el('div', { class: 'chips' }, [14, 30, 90].map((n) => el('button', {
-      type: 'button', class: 'chip' + (n === diasRel ? ' ativo' : ''),
-      onclick: () => { diasRel = n; avisar('Buscando…', 2); desenharGraficos(); carregarRelatorio(); },
-    }, `${n} dias`))),
-  ];
+  const topo = topoRelatorio();
   if (!r) return preencher(tela, topo, el('p', { class: 'nota' }, 'Carregando…'));
   if (!r.inicio) return preencher(tela, topo, el('p', { class: 'nota' }, 'Nenhuma evacuação registrada ainda.'));
 
@@ -2249,6 +2247,257 @@ function desenharGraficos() {
   }).catch(() => {
     if (!g1.isConnected) return;
     for (const g of [g1, g2, g3]) preencher(g, el('p', { class: 'nota' }, 'Não deu para carregar o desenho do gráfico (sem internet?). Os números estão na tabela abaixo.'));
+    tabela.open = true;
+  });
+}
+
+// ---------------------------------------------------------------- Relatório: abas Evacuação | Hídrico
+
+const ABAS_REL = [['evacuacao', '🚽 Evacuação'], ['hidrico', '💧 Hídrico']];
+let abaRel = lerJson(CH_ABA_REL, 'evacuacao') === 'hidrico' ? 'hidrico' : 'evacuacao';
+let relHidrico = lerJson(CH_REL_HIDRICO, null);   // { r, quando }
+
+/** Título, abas (Evacuação | Hídrico) e período; o período vale para as duas abas. */
+function topoRelatorio() {
+  return [
+    el('h2', {}, 'Relatório'),
+    el('div', { class: 'chips hoje-abas duas', role: 'tablist' }, ABAS_REL.map(([k, rotulo]) => el('button', {
+      type: 'button', role: 'tab', 'aria-selected': String(k === abaRel), class: 'chip' + (k === abaRel ? ' ativo' : ''),
+      onclick: () => { if (k === abaRel) return; abaRel = k; gravarJson(CH_ABA_REL, k); desenharGraficos(); carregarRelatorio(); },
+    }, rotulo))),
+    el('div', { class: 'chips' }, [14, 30, 90].map((n) => el('button', {
+      type: 'button', class: 'chip' + (n === diasRel ? ' ativo' : ''),
+      onclick: () => { diasRel = n; avisar('Buscando…', 2); desenharGraficos(); carregarRelatorio(); },
+    }, `${n} dias`))),
+  ];
+}
+
+async function carregarHidrico() {
+  const meu = ++pedidoRel;
+  try {
+    const r = await chamar('relatorio_hidrico', { dias: diasRel });
+    if (meu !== pedidoRel) return;
+    if (r.ok) {
+      relHidrico = { r, quando: Date.now() };
+      gravarJson(CH_REL_HIDRICO, relHidrico);
+    } else if (!r.sair) avisar(r.erro, 6);
+  } catch (err) {
+    if (meu === pedidoRel) avisar(relHidrico ? 'Sem conexão: mostrando os últimos gráficos guardados.' : 'Sem conexão. Tente de novo.', 5);
+  }
+  if (meu === pedidoRel && telaAtual === 'tela-relatorios' && abaRel === 'hidrico') desenharGraficos();
+}
+
+const TURNOS_REL = ['00h–06h', '06h–12h', '12h–18h', '18h–24h'];
+/** Saídas que contam como urina (xixi), pelo nome do tipo em Cadastros → Auxiliares → Tipos do hídrico. */
+const ehUrina = (tipo) => /urina|xixi|papagaio|sonda|fralda|diurese|comadre/i.test(tipo);
+const comSinal = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toLocaleString('pt-BR');
+const ml = (n) => `${Math.round(n).toLocaleString('pt-BR')} ml`;
+
+/**
+ * Contas do balanço hídrico (dia = 00h–24h; turnos de 6 h pela hora do registro). Médias por turno: só dias
+ * completos (hoje fica de fora enquanto houver outro dia), dia sem registro conta 0.
+ */
+function contasHidrico(r) {
+  const primeiro = maior(somaDias(r.hoje, -(r.dias - 1)), r.inicio);
+  const dias = [];
+  for (let k = primeiro; k <= r.hoje; k = somaDias(k, 1)) dias.push(k);
+  const porDia = {};
+  for (const k of dias) porDia[k] = { dia: k, entrada: 0, saida: 0, urina: 0, turnosUrina: [0, 0, 0, 0], turnosEntrada: [0, 0, 0, 0] };
+  const tipos = { 'Entrada': {}, 'Saída': {} };
+  const nomesUrina = new Set();
+  const eventos = r.eventos.filter((e) => porDia[e.data_hora.slice(0, 10)] && tipos[e.sentido]);
+  for (const e of eventos) {
+    const d = porDia[e.data_hora.slice(0, 10)];
+    const t = Math.min(3, Math.floor(Number(e.data_hora.slice(11, 13)) / 6));
+    const v = e.volume_ml || 0;
+    const tp = tipos[e.sentido][e.tipo] || (tipos[e.sentido][e.tipo] = { ml: 0, n: 0 });
+    tp.ml += v; tp.n++;
+    if (e.sentido === 'Entrada') { d.entrada += v; d.turnosEntrada[t] += v; }
+    else {
+      d.saida += v;
+      if (ehUrina(e.tipo)) { d.urina += v; d.turnosUrina[t] += v; nomesUrina.add(e.tipo); }
+    }
+  }
+  const linhas = dias.map((k) => ({ ...porDia[k], saldo: porDia[k].entrada - porDia[k].saida }));
+  const completos = linhas.length > 1 ? linhas.slice(0, -1) : linhas;
+  const mediaTurno = (campo) => [0, 1, 2, 3].map((i) => Math.round(completos.reduce((s, l) => s + l[campo][i], 0) / completos.length));
+  const ordenar = (o) => Object.entries(o).map(([nome, v]) => ({ nome, ...v })).sort((a, b) => b.ml - a.ml);
+  return {
+    primeiro, linhas, diasCompletos: completos.length,
+    urina: eventos.filter((e) => e.sentido === 'Saída' && ehUrina(e.tipo)),
+    entradas: eventos.filter((e) => e.sentido === 'Entrada'),
+    nomesUrina: [...nomesUrina],
+    mediaUrina: mediaTurno('turnosUrina'), mediaEntrada: mediaTurno('turnosEntrada'),
+    tiposSaida: ordenar(tipos['Saída']), tiposEntrada: ordenar(tipos['Entrada']),
+  };
+}
+
+/** Cores do hídrico: entrada azul e saída laranja (1º e 2º categóricos); turnos numa escala de um azul (claro → escuro). */
+function coresHidrico() {
+  const cor = coresGraficos();
+  const escuro = matchMedia('(prefers-color-scheme: dark)').matches;
+  return { ...cor, entrada: cor.medias[0], saida: cor.medias[1],
+    turnos: escuro ? ['#1757ac', '#2370cd', '#519ced', '#b6d5f8'] : ['#84b9f3', '#338ced', '#1b64be', '#0e3d7e'],
+    acima: escuro ? 'rgba(51,140,237,0.22)' : 'rgba(37,125,224,0.16)',
+    abaixo: escuro ? 'rgba(231,102,36,0.26)' : 'rgba(244,114,48,0.2)' };
+}
+
+function cardNumero(titulo, valor, nota) {
+  return el('div', { class: 'cartao destaque-numero' }, el('span', { class: 'nota' }, titulo), el('strong', {}, valor),
+    el('span', { class: 'nota' }, nota));
+}
+
+function desenharHidrico() {
+  const tela = $('tela-relatorios');
+  const r = relHidrico && relHidrico.r;
+  const topo = topoRelatorio();
+  if (!r) return preencher(tela, topo, el('p', { class: 'nota' }, 'Carregando…'));
+  if (!r.inicio) return preencher(tela, topo, el('p', { class: 'nota' }, 'Nenhuma entrada ou saída hídrica registrada ainda.'));
+
+  const c = contasHidrico(r);
+  const hoje = c.linhas[c.linhas.length - 1];
+  const canvas = () => el('div', { class: 'grafico' }, el('canvas', { role: 'img' }));
+  const canvasBaixo = (n) => el('div', { class: 'grafico', style: `height:${Math.max(140, 56 + n * 40)}px` }, el('canvas', { role: 'img' }));
+  const g = { saldo: canvas(), urina: canvas(), urinaDia: canvas(), urinaMedia: canvas(), tiposSaida: canvasBaixo(c.tiposSaida.length),
+    entrada: canvas(), entradaDia: canvas(), entradaMedia: canvas(), tiposEntrada: canvasBaixo(c.tiposEntrada.length) };
+  const secao = (titulo, nota, grafico) => el('section', { class: 'cartao cartao-grafico' }, el('h3', {}, titulo), el('p', { class: 'nota' }, nota), grafico);
+  const semDados = (texto) => el('p', { class: 'nota' }, texto);
+  const notaMedia = c.diasCompletos === c.linhas.length
+    ? `Média de ${c.diasCompletos} ${c.diasCompletos === 1 ? 'dia' : 'dias'}.`
+    : `Média dos ${c.diasCompletos} ${c.diasCompletos === 1 ? 'dia completo' : 'dias completos'} (hoje fica de fora até acabar); dia sem registro conta 0.`;
+  const tabela = el('details', { class: 'cartao tabela-rel' },
+    el('summary', {}, 'Ver os números em tabela'),
+    el('div', { class: 'rolagem' }, el('table', {},
+      el('thead', {}, el('tr', {}, ['Dia', 'Entrada (ml)', 'Saída (ml)', 'Urina (ml)', 'Saldo (ml)', ...TURNOS_REL.map((t) => `Urina ${t}`)].map((t) => el('th', {}, t)))),
+      el('tbody', {}, [...c.linhas].reverse().map((l) => el('tr', {},
+        el('td', {}, diaMes(l.dia)), el('td', {}, String(l.entrada)), el('td', {}, String(l.saida)), el('td', {}, String(l.urina)),
+        el('td', {}, comSinal(l.saldo)), l.turnosUrina.map((v) => el('td', {}, String(v)))))))));
+
+  preencher(tela, topo,
+    el('p', { class: 'nota' }, `Atualizado às ${horaDe(relHidrico.quando)}. `,
+      el('button', { class: 'btn-link', type: 'button', onclick: () => { avisar('Atualizando…', 2); carregarRelatorio(); } }, 'Atualizar')),
+    el('div', { class: 'cards-tres' },
+      cardNumero('Entrada hoje', ml(hoje.entrada), 'até agora'),
+      cardNumero('Saída hoje', ml(hoje.saida), hoje.urina ? `urina: ${ml(hoje.urina)}` : 'até agora'),
+      cardNumero('Saldo hoje', `${comSinal(hoje.saldo)} ml`, hoje.saldo > 0 ? 'positivo: entrou mais' : hoje.saldo < 0 ? 'negativo: saiu mais' : 'empatado')),
+
+    el('h3', { class: 'titulo-secao' }, 'Balanço'),
+    secao('Saldo do dia: entrada − saída', 'Acima de zero: entrou mais do que saiu (positivo). Abaixo: saiu mais (negativo). Hoje ainda está acontecendo.', g.saldo),
+
+    el('h3', { class: 'titulo-secao' }, 'Urina'),
+    secao('Cada xixi ao longo do tempo', (c.nomesUrina.length ? `Cada ponto é uma saída de urina, em ml (tipos: ${c.nomesUrina.join(', ')}). Os picos mostram os maiores volumes.`
+      : 'Nenhuma saída de urina no período.') + ' Conta como urina a saída cujo tipo tem urina, xixi, papagaio, sonda, fralda, diurese ou comadre no nome.',
+    c.urina.length ? g.urina : semDados('Sem dados para desenhar.')),
+    secao('Urina por turno, dia a dia', 'Soma dos ml de cada turno de 6 horas. A altura da coluna é o total de urina do dia.',
+      c.urina.length ? g.urinaDia : semDados('Sem dados para desenhar.')),
+    secao('Em que turno faz mais xixi', `Urina por turno, em ml por dia. ${notaMedia}`, c.urina.length ? g.urinaMedia : semDados('Sem dados para desenhar.')),
+    secao('Saídas por tipo', 'Total no período, em ml, por onde saiu (papagaio, sonda de alívio, drenagem, vômito…).',
+      c.tiposSaida.length ? g.tiposSaida : semDados('Nenhuma saída no período.')),
+
+    el('h3', { class: 'titulo-secao' }, 'Entrada'),
+    secao('Cada entrada ao longo do tempo', 'Cada ponto é uma entrada hídrica (água, dieta, soro…), em ml.',
+      c.entradas.length ? g.entrada : semDados('Nenhuma entrada no período.')),
+    secao('Entrada por turno, dia a dia', 'Soma dos ml de cada turno de 6 horas. A altura da coluna é o total que entrou no dia.',
+      c.entradas.length ? g.entradaDia : semDados('Sem dados para desenhar.')),
+    secao('Em que turno entra mais líquido', `Entrada por turno, em ml por dia. ${notaMedia}`, c.entradas.length ? g.entradaMedia : semDados('Sem dados para desenhar.')),
+    secao('Entradas por tipo', 'Total no período, em ml, pelo que entrou.', c.tiposEntrada.length ? g.tiposEntrada : semDados('Nenhuma entrada no período.')),
+    tabela);
+
+  const meu = pedidoRel;
+  carregarChartJs().then(() => {
+    if (meu !== pedidoRel || telaAtual !== 'tela-relatorios' || abaRel !== 'hidrico' || !g.saldo.isConnected) return;
+    const cor = coresHidrico();
+    const base = opcoesBase(cor);
+    const dica = (extra) => ({ ...base.plugins.tooltip, ...extra });
+    const rotulos = c.linhas.map((l) => diaMes(l.dia));
+    const novo = (alvo, config) => { if (alvo.isConnected && alvo.firstChild) graficos.push(new Chart(alvo.firstChild, config)); };
+
+    // saldo: uma linha; a área acima de zero em azul, abaixo em laranja
+    novo(g.saldo, {
+      type: 'line',
+      data: { labels: rotulos, datasets: [{ label: 'Saldo', data: c.linhas.map((l) => l.saldo), borderColor: cor.texto,
+        backgroundColor: cor.texto, borderWidth: 2, pointRadius: 3, pointHoverRadius: 6, tension: 0,
+        fill: { target: 'origin', above: cor.acima, below: cor.abaixo } }] },
+      options: opcoesBase(cor, {
+        plugins: { legend: { display: false }, tooltip: dica({ callbacks: {
+          label: (x) => `Saldo: ${comSinal(x.raw)} ml`,
+          afterLabel: (x) => { const l = c.linhas[x.dataIndex]; return `Entrada: ${ml(l.entrada)}\nSaída: ${ml(l.saida)}`; } } }) },
+        scales: { x: base.scales.x, y: { ...base.scales.y, beginAtZero: false, suggestedMin: 0, suggestedMax: 0, grace: '10%',
+          grid: { color: (ctx) => (ctx.tick.value === 0 ? cor.suave : cor.grade), lineWidth: (ctx) => (ctx.tick.value === 0 ? 1.5 : 1) },
+          ticks: { ...base.scales.y.ticks, callback: (v) => comSinal(v) } } },
+      }),
+    });
+
+    // cada registro no tempo: eixo x contínuo, com uma marca por dia
+    const inicioMs = new Date(c.primeiro + 'T00:00').getTime();
+    const fimMs = new Date(somaDias(r.hoje, 1) + 'T00:00').getTime();
+    const eixoTempo = { type: 'linear', min: inicioMs, max: fimMs, grid: { display: false },
+      afterBuildTicks: (eixo) => { eixo.ticks = c.linhas.map((l) => ({ value: new Date(l.dia + 'T00:00').getTime() })); },
+      ticks: { color: cor.suave, maxRotation: 0, autoSkipPadding: 12, callback: (v) => diaMes(new Date(v).toLocaleDateString('sv-SE')) } };
+    const noTempo = (alvo, eventos, rotulo, cr) => novo(alvo, {
+      type: 'line',
+      data: { datasets: [{ label: rotulo, data: eventos.map((e) => ({ x: new Date(e.data_hora).getTime(), y: e.volume_ml, t: e.data_hora, tipo: e.tipo })),
+        borderColor: cr, backgroundColor: cr, borderWidth: 2, pointRadius: 3.5, pointHoverRadius: 7, tension: 0 }] },
+      options: opcoesBase(cor, {
+        interaction: { mode: 'nearest', intersect: false, axis: 'x' },
+        plugins: { legend: { display: false }, tooltip: dica({ callbacks: {
+          title: () => '', label: (x) => `${diaMes(x.raw.t)} ${x.raw.t.slice(11, 16)} · ${ml(x.raw.y)} · ${x.raw.tipo}` } }) },
+        scales: { x: eixoTempo, y: { ...base.scales.y, title: { display: true, text: 'ml', color: cor.suave } } },
+      }),
+    });
+    noTempo(g.urina, c.urina, 'Urina', cor.saida);
+    noTempo(g.entrada, c.entradas, 'Entrada', cor.entrada);
+
+    // por turno, dia a dia: colunas empilhadas, um tom de azul por turno
+    const porTurnoDia = (alvo, campo) => novo(alvo, {
+      type: 'bar',
+      data: { labels: rotulos, datasets: TURNOS_REL.map((t, i) => ({ label: t, data: c.linhas.map((l) => l[campo][i]),
+        backgroundColor: cor.turnos[i], borderColor: cor.fundo, borderWidth: { top: 2 }, borderSkipped: 'start', maxBarThickness: 32 })) },
+      options: opcoesBase(cor, {
+        plugins: { ...base.plugins, tooltip: dica({ filter: (x) => x.raw > 0, callbacks: {
+          label: (x) => `${x.dataset.label}: ${ml(x.raw)}`,
+          footer: (itens) => itens.length ? `Total do dia: ${ml(c.linhas[itens[0].dataIndex][campo].reduce((a, b) => a + b, 0))}` : '' } }) },
+        scales: { x: { ...base.scales.x, stacked: true }, y: { ...base.scales.y, stacked: true } },
+      }),
+    });
+    porTurnoDia(g.urinaDia, 'turnosUrina');
+    porTurnoDia(g.entradaDia, 'turnosEntrada');
+
+    // média por turno: quatro colunas, nos mesmos tons dos turnos
+    const mediaTurno = (alvo, medias, oQue) => novo(alvo, {
+      type: 'bar',
+      data: { labels: TURNOS_REL, datasets: [{ label: oQue, data: medias, backgroundColor: cor.turnos, borderRadius: 4,
+        borderSkipped: 'start', maxBarThickness: 64 }] },
+      options: opcoesBase(cor, { plugins: { legend: { display: false },
+        tooltip: dica({ callbacks: { label: (x) => `${oQue}: ${ml(x.raw)} por dia, em média` } }) } }),
+    });
+    mediaTurno(g.urinaMedia, c.mediaUrina, 'Urina');
+    mediaTurno(g.entradaMedia, c.mediaEntrada, 'Entrada');
+
+    // por tipo: barras deitadas, do maior para o menor
+    const porTipo = (alvo, lista, cr) => {
+      const total = lista.reduce((s, t) => s + t.ml, 0) || 1;
+      novo(alvo, {
+        type: 'bar',
+        data: { labels: lista.map((t) => t.nome), datasets: [{ label: 'ml', data: lista.map((t) => t.ml), backgroundColor: cr,
+          borderRadius: 4, borderSkipped: 'start', maxBarThickness: 28 }] },
+        options: opcoesBase(cor, {
+          indexAxis: 'y',
+          interaction: { mode: 'index', intersect: false, axis: 'y' },
+          plugins: { legend: { display: false }, tooltip: dica({ callbacks: {
+            label: (x) => { const t = lista[x.dataIndex]; return `${ml(t.ml)} · ${t.n} ${t.n === 1 ? 'vez' : 'vezes'} · ${Math.round(100 * t.ml / total)}%`; } } }) },
+          scales: {
+            x: { beginAtZero: true, ticks: { color: cor.suave, precision: 0 }, grid: { color: cor.grade }, border: { display: false } },
+            y: { ticks: { color: cor.texto }, grid: { display: false } },
+          },
+        }),
+      });
+    };
+    porTipo(g.tiposSaida, c.tiposSaida, cor.saida);
+    porTipo(g.tiposEntrada, c.tiposEntrada, cor.entrada);
+  }).catch(() => {
+    if (!g.saldo.isConnected) return;
+    for (const x of Object.values(g)) preencher(x, el('p', { class: 'nota' }, 'Não deu para carregar o desenho do gráfico (sem internet?). Os números estão na tabela abaixo.'));
     tabela.open = true;
   });
 }
