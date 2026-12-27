@@ -2524,6 +2524,12 @@ const ml = (n) => `${Math.round(n).toLocaleString('pt-BR')} ml`;
 const vezes = (n) => `${n} ${n === 1 ? 'vez' : 'vezes'}`;
 /** Média de vezes, com até uma casa decimal: "1,2 vez", "3,4 vezes" (abaixo de 2 fica no singular). */
 const vezesMedia = (n) => { const x = Math.round(n * 10) / 10; return `${x.toLocaleString('pt-BR')} ${x < 2 ? 'vez' : 'vezes'}`; };
+/** Quartis (25%, 50% = mediana, 75%) de uma lista de números, com interpolação entre vizinhos; lista vazia devolve null. */
+function quartis(lista) {
+  if (!lista.length) return null;
+  const v = [...lista].sort((a, b) => a - b);
+  return [0.25, 0.5, 0.75].map((p) => { const i = p * (v.length - 1), b = Math.floor(i); return v[b] + (i - b) * ((v[b + 1] ?? v[b]) - v[b]); });
+}
 
 /**
  * Contas do balanço hídrico (dia = 00h–24h; turnos de 6 h pela hora do registro). Médias por turno: só dias
@@ -2564,6 +2570,11 @@ function contasHidrico(r) {
   // urina hora a hora (24) e por turno (4), nos dias completos: total de ml, total de vezes e em quantos dias aconteceu
   const somarUrina = (campoMl, campoVezes, n) => Array.from({ length: n }, (_, i) => completos.reduce((s, l) => (
     { ml: s.ml + l[campoMl][i], n: s.n + l[campoVezes][i], dias: s.dias + (l[campoVezes][i] ? 1 : 0) }), { ml: 0, n: 0, dias: 0 }));
+  // cada xixi dos dias completos: hora do dia (0 a 24) × ml; e os quartis do volume em cada turno
+  const ultimo = completos[completos.length - 1].dia;
+  const pontosUrina = eventos.filter((e) => e.sentido === 'Saída' && ehUrina(e.tipo) && e.data_hora.slice(0, 10) <= ultimo)
+    .map((e) => ({ x: Number(e.data_hora.slice(11, 13)) + Number(e.data_hora.slice(14, 16)) / 60, y: e.volume_ml || 0, t: e.data_hora }));
+  const quartisUrina = [0, 1, 2, 3].map((i) => quartis(pontosUrina.filter((p) => Math.floor(p.x / 6) === i).map((p) => p.y)));
   const ordenar = (o) => Object.entries(o).map(([nome, v]) => ({ nome, ...v })).sort((a, b) => b.ml - a.ml);
   return {
     primeiro, linhas, diasCompletos: completos.length,
@@ -2571,7 +2582,7 @@ function contasHidrico(r) {
     entradas: eventos.filter((e) => e.sentido === 'Entrada'),
     nomesUrina: [...nomesUrina],
     urinaPorHora: somarUrina('horasUrina', 'horasVezesUrina', 24), urinaPorTurno: somarUrina('turnosUrina', 'turnosVezesUrina', 4),
-    mediaEntrada: mediaTurno('turnosEntrada'),
+    pontosUrina, quartisUrina, mediaEntrada: mediaTurno('turnosEntrada'),
     tiposSaida: ordenar(tipos['Saída']), tiposEntrada: ordenar(tipos['Entrada']),
   };
 }
@@ -2602,7 +2613,7 @@ function desenharHidrico() {
   const hoje = c.linhas[c.linhas.length - 1];
   const canvas = () => el('div', { class: 'grafico' }, el('canvas', { role: 'img' }));
   const canvasBaixo = (n) => el('div', { class: 'grafico', style: `height:${Math.max(140, 56 + n * 40)}px` }, el('canvas', { role: 'img' }));
-  const g = { saldo: canvas(), urina: canvas(), urinaDia: canvas(), urinaHoraMl: canvas(), urinaHoraVezes: canvas(), tiposSaida: canvasBaixo(c.tiposSaida.length),
+  const g = { saldo: canvas(), urina: canvas(), urinaDia: canvas(), urinaHoraMl: canvas(), urinaHoraVezes: canvas(), urinaPontos: canvas(), tiposSaida: canvasBaixo(c.tiposSaida.length),
     entrada: canvas(), entradaDia: canvas(), entradaMedia: canvas(), tiposEntrada: canvasBaixo(c.tiposEntrada.length) };
   const secao = (titulo, nota, grafico) => el('section', { class: 'cartao cartao-grafico' }, el('h3', {}, titulo), el('p', { class: 'nota' }, nota), grafico);
   const semDados = (texto) => el('p', { class: 'nota' }, texto);
@@ -2617,6 +2628,12 @@ function desenharHidrico() {
       el('span', {}, vezesMedia(t.n / c.diasCompletos)), t.n ? el('span', { class: 'suave' }, `${ml(t.ml / t.n)}/vez`) : null))),
     el('p', { class: 'nota' }, 'Volume: ml em cada hora, por dia'), g.urinaHoraMl,
     el('p', { class: 'nota' }, 'Frequência: vezes em cada hora, por dia'), g.urinaHoraVezes);
+  // cada xixi é um ponto: em cima, a mediana do volume e a média de vezes por dia em cada turno
+  const urinaPontos = el('div', { class: 'urina-horas' },
+    el('div', { class: 'urina-caixas' }, c.quartisUrina.map((q, i) => el('div', {}, el('strong', {}, TURNOS_REL[i]),
+      el('span', {}, el('span', { class: 'rotulo' }, 'mediana '), q ? ml(q[1]) : '–'),
+      el('span', {}, el('span', { class: 'rotulo' }, 'média '), vezesMedia(c.urinaPorTurno[i].n / c.diasCompletos))))),
+    g.urinaPontos);
   const tabela = el('details', { class: 'cartao tabela-rel' },
     el('summary', {}, 'Ver os números em tabela'),
     el('div', { class: 'rolagem' }, el('table', {},
@@ -2644,11 +2661,13 @@ function desenharHidrico() {
       c.urina.length ? g.urinaDia : semDados('Sem dados para desenhar.')),
     secao('Xixi hora a hora, em cada turno', `Quanto e quantas vezes, dentro de cada turno de 6 horas. ${notaMedia} Toque numa coluna para ver os números da hora.`,
       c.urinaPorTurno.some((t) => t.n) ? urinaHoras : semDados('Sem dados para desenhar.')),
+    secao('Cada xixi é um ponto', 'Quanto mais alto o ponto, maior o volume (ml). Faixa sombreada: metade dos xixis do turno fica ali dentro; o risco é a mediana. A média é de vezes por dia, nos mesmos dias do gráfico de cima. Toque num ponto para ver a hora e os ml.',
+      c.pontosUrina.length ? urinaPontos : semDados('Sem dados para desenhar.')),
     secao('Saídas por tipo', 'Total no período, em ml, por onde saiu (papagaio, sonda de alívio, drenagem, vômito…).',
       c.tiposSaida.length ? g.tiposSaida : semDados('Nenhuma saída no período.')),
 
     el('h3', { class: 'titulo-secao' }, 'Entrada'),
-    secao('Cada entrada ao longo do tempo', 'Cada ponto é uma entrada hídrica (água, dieta, soro…), em ml.',
+    secao('Quanto líquido entrou por dia', 'A altura da coluna é o total de entrada no dia, em ml (água, dieta, soro…). Hoje ainda está acontecendo.',
       c.entradas.length ? g.entrada : semDados('Nenhuma entrada no período.')),
     secao('Entrada por turno, dia a dia', 'Soma dos ml de cada turno de 6 horas. A altura da coluna é o total que entrou no dia.',
       c.entradas.length ? g.entradaDia : semDados('Sem dados para desenhar.')),
@@ -2693,24 +2712,16 @@ function desenharHidrico() {
       }),
     });
 
-    // cada registro no tempo: eixo x contínuo, com uma marca por dia
-    const inicioMs = new Date(c.primeiro + 'T00:00').getTime();
-    const fimMs = new Date(somaDias(r.hoje, 1) + 'T00:00').getTime();
-    const eixoTempo = { type: 'linear', min: inicioMs, max: fimMs, grid: { display: false },
-      afterBuildTicks: (eixo) => { eixo.ticks = c.linhas.map((l) => ({ value: new Date(l.dia + 'T00:00').getTime() })); },
-      ticks: { color: cor.suave, maxRotation: 0, autoSkipPadding: 12, callback: (v) => diaMes(new Date(v).toLocaleDateString('sv-SE')) } };
-    const noTempo = (alvo, eventos, rotulo, cr) => novo(alvo, {
-      type: 'line',
-      data: { datasets: [{ label: rotulo, data: eventos.map((e) => ({ x: new Date(e.data_hora).getTime(), y: e.volume_ml, t: e.data_hora, tipo: e.tipo })),
-        borderColor: cr, backgroundColor: cr, borderWidth: 2, pointRadius: 3.5, pointHoverRadius: 7, tension: 0 }] },
+    // total de entrada em cada dia
+    novo(g.entrada, {
+      type: 'bar',
+      data: { labels: rotulos, datasets: [{ label: 'Entrada', data: c.linhas.map((l) => l.entrada), backgroundColor: cor.entrada,
+        borderRadius: 4, borderSkipped: 'start', maxBarThickness: 32 }] },
       options: opcoesBase(cor, {
-        interaction: { mode: 'nearest', intersect: false, axis: 'x' },
-        plugins: { legend: { display: false }, tooltip: dica({ callbacks: {
-          title: () => '', label: (x) => `${diaMes(x.raw.t)} ${x.raw.t.slice(11, 16)} · ${ml(x.raw.y)} · ${x.raw.tipo}` } }) },
-        scales: { x: eixoTempo, y: { ...base.scales.y, title: { display: true, text: 'ml', color: cor.suave } } },
+        plugins: { legend: { display: false }, tooltip: dica({ callbacks: { label: (x) => `Entrada: ${ml(x.raw)}` } }) },
+        scales: { x: base.scales.x, y: { ...base.scales.y, title: { display: true, text: 'ml', color: cor.suave } } },
       }),
     });
-    noTempo(g.entrada, c.entradas, 'Entrada', cor.entrada);
 
     // por turno, dia a dia: colunas empilhadas, um tom de azul por turno; com campoVezes, a dica diz também quantas vezes
     const porTurnoDia = (alvo, campo, campoVezes) => novo(alvo, {
@@ -2733,16 +2744,17 @@ function desenharHidrico() {
     porTurnoDia(g.entradaDia, 'turnosEntrada');
 
     // urina hora a hora: 24 colunas no tom do turno, com um risco entre os turnos; o eixo tem largura fixa para alinhar com o resumo
-    const riscoTurnos = { id: 'riscoTurnos', beforeDatasetsDraw: ({ ctx, chartArea: a, scales: { x } }) => {
+    const riscoTurnos = (posicao) => ({ id: 'riscoTurnos', beforeDatasetsDraw: ({ ctx, chartArea: a, scales: { x } }) => {
       ctx.save(); ctx.strokeStyle = cor.suave; ctx.globalAlpha = 0.6; ctx.lineWidth = 1;
       for (const h of [6, 12, 18]) {
-        const px = Math.round((x.getPixelForValue(h - 1) + x.getPixelForValue(h)) / 2) + 0.5;
+        const px = Math.round(posicao(x, h)) + 0.5;
         ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke();
       }
       ctx.restore();
-    } };
+    } });
+    const eixoAlinhado = { ...base.scales.y, ticks: { ...base.scales.y.ticks, maxTicksLimit: 6 }, afterFit: (eixo) => { eixo.width = 44; } };
     const porHora = (alvo, valores) => novo(alvo, {
-      type: 'bar', plugins: [riscoTurnos],
+      type: 'bar', plugins: [riscoTurnos((x, h) => (x.getPixelForValue(h - 1) + x.getPixelForValue(h)) / 2)],
       data: { labels: valores.map((_, h) => `${h}h`), datasets: [{ label: 'Urina', data: valores, backgroundColor: valores.map((_, h) => cor.turnos[Math.floor(h / 6)]),
         borderRadius: 3, borderSkipped: 'start', categoryPercentage: 1, barPercentage: 0.78 }] },
       options: opcoesBase(cor, {
@@ -2752,11 +2764,43 @@ function desenharHidrico() {
             return u.n ? [`${ml(u.ml / c.diasCompletos)} por dia, em média`, `${vezesMedia(u.n / c.diasCompletos)} por dia, ${ml(u.ml / u.n)} cada`,
               `Aconteceu em ${u.dias} de ${c.diasCompletos} ${c.diasCompletos === 1 ? 'dia' : 'dias'}`] : 'Nenhum registro'; } } }) },
         scales: { x: { ...base.scales.x, ticks: { ...base.scales.x.ticks, autoSkip: false, callback: (_, h) => (h % 3 ? '' : `${h}h`) } },
-          y: { ...base.scales.y, ticks: { ...base.scales.y.ticks, maxTicksLimit: 6 }, afterFit: (eixo) => { eixo.width = 44; } } },
+          y: eixoAlinhado },
       }),
     });
     porHora(g.urinaHoraMl, c.urinaPorHora.map((u) => u.ml / c.diasCompletos));
     porHora(g.urinaHoraVezes, c.urinaPorHora.map((u) => u.n / c.diasCompletos));
+
+    // cada xixi é um ponto; atrás, a faixa entre os quartis de cada turno; por cima (com contorno), o risco da mediana
+    const porTurno = ({ ctx, scales: { x, y } }, desenhar) => {
+      ctx.save();
+      c.quartisUrina.forEach((q, i) => {
+        const esq = x.getPixelForValue(6 * i) + 2;
+        if (q) desenhar(ctx, q.map((v) => y.getPixelForValue(v)), esq, x.getPixelForValue(6 * i + 6) - 1 - esq);
+      });
+      ctx.restore();
+    };
+    const caixaVolume = { id: 'caixaVolume',
+      beforeDatasetsDraw: (g1) => porTurno(g1, (ctx, [q1, , q3], esq, largura) => {
+        ctx.globalAlpha = 0.13; ctx.fillStyle = cor.texto; ctx.fillRect(esq, q3, largura, q1 - q3);
+      }),
+      afterDatasetsDraw: (g1) => porTurno(g1, (ctx, [, mediana], esq, largura) => {
+        ctx.fillStyle = cor.fundo; ctx.fillRect(esq, mediana - 2, largura, 4);
+        ctx.fillStyle = cor.texto; ctx.fillRect(esq, mediana - 1, largura, 2);
+      }) };
+    const raio = c.pontosUrina.length > 400 || g.urinaPontos.clientWidth < 480 ? 3 : 4.5;   // menor no celular e em 90 dias (mais de mil pontos)
+    novo(g.urinaPontos, {
+      type: 'scatter', plugins: [riscoTurnos((x, h) => x.getPixelForValue(h)), caixaVolume],
+      data: { datasets: [{ label: 'Urina', data: c.pontosUrina, backgroundColor: c.pontosUrina.map((p) => cor.turnos[Math.floor(p.x / 6)]),
+        borderColor: cor.fundo, borderWidth: 1, pointRadius: raio, pointHoverRadius: raio + 3 }] },
+      options: opcoesBase(cor, {
+        layout: { autoPadding: false },   // sem folga à direita (aqui e no afterFit), para alinhar com o resumo
+        interaction: { mode: 'nearest', intersect: false, axis: 'xy' },
+        plugins: { legend: { display: false }, tooltip: dica({ displayColors: false, callbacks: {
+          title: () => '', label: (x) => `${diaMes(x.raw.t)} às ${x.raw.t.slice(11, 16)} · ${ml(x.raw.y)}` } }) },
+        scales: { x: { type: 'linear', min: 0, max: 24, grid: { display: false }, afterFit: (eixo) => { eixo.paddingRight = 0; },
+          ticks: { color: cor.suave, stepSize: 3, maxRotation: 0, autoSkip: false, callback: (h) => (h === 24 ? '' : `${h}h`) } }, y: eixoAlinhado },
+      }),
+    });
 
     // média por turno: quatro colunas, nos mesmos tons dos turnos
     const mediaTurno = (alvo, medias, oQue) => novo(alvo, {
