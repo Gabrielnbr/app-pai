@@ -2628,7 +2628,10 @@ function desenharHidrico() {
       el('span', {}, vezesMedia(t.n / c.diasCompletos)), t.n ? el('span', { class: 'suave' }, `${ml(t.ml / t.n)}/vez`) : null))),
     el('p', { class: 'nota' }, 'Volume: ml em cada hora, por dia'), g.urinaHoraMl,
     el('p', { class: 'nota' }, 'Frequência: vezes em cada hora, por dia'), g.urinaHoraVezes);
-  // cada xixi é um ponto: em cima, a mediana do volume e a média de vezes por dia em cada turno
+  // cada xixi é um ponto: escala de 100 em 100 ml, e a altura cresce com o maior volume para as linhas não se apertarem
+  const topoPontos = 100 * (Math.floor(Math.max(0, ...c.pontosUrina.map((p) => p.y)) / 100) + 1);
+  g.urinaPontos.style.height = `${Math.min(780, Math.max(300, 40 + 0.32 * topoPontos))}px`;
+  // em cima, a mediana do volume e a média de vezes por dia em cada turno
   const urinaPontos = el('div', { class: 'urina-horas' },
     el('div', { class: 'urina-caixas' }, c.quartisUrina.map((q, i) => el('div', {}, el('strong', {}, TURNOS_REL[i]),
       el('span', {}, el('span', { class: 'rotulo' }, 'mediana '), q ? ml(q[1]) : '–'),
@@ -2791,14 +2794,15 @@ function desenharHidrico() {
     novo(g.urinaPontos, {
       type: 'scatter', plugins: [riscoTurnos((x, h) => x.getPixelForValue(h)), caixaVolume],
       data: { datasets: [{ label: 'Urina', data: c.pontosUrina, backgroundColor: c.pontosUrina.map((p) => cor.turnos[Math.floor(p.x / 6)]),
-        borderColor: cor.fundo, borderWidth: 1, pointRadius: raio, pointHoverRadius: raio + 3 }] },
+        borderColor: cor.fundo, borderWidth: 1, pointRadius: raio, pointHoverRadius: raio + 3, clip: 8 }] },
       options: opcoesBase(cor, {
         layout: { autoPadding: false },   // sem folga à direita (aqui e no afterFit), para alinhar com o resumo
         interaction: { mode: 'nearest', intersect: false, axis: 'xy' },
         plugins: { legend: { display: false }, tooltip: dica({ displayColors: false, callbacks: {
           title: () => '', label: (x) => `${diaMes(x.raw.t)} às ${x.raw.t.slice(11, 16)} · ${ml(x.raw.y)}` } }) },
         scales: { x: { type: 'linear', min: 0, max: 24, grid: { display: false }, afterFit: (eixo) => { eixo.paddingRight = 0; },
-          ticks: { color: cor.suave, stepSize: 3, maxRotation: 0, autoSkip: false, callback: (h) => (h === 24 ? '' : `${h}h`) } }, y: eixoAlinhado },
+          ticks: { color: cor.suave, stepSize: 3, maxRotation: 0, autoSkip: false, callback: (h) => (h === 24 ? '' : `${h}h`) } },
+          y: { ...eixoAlinhado, max: topoPontos, ticks: { ...base.scales.y.ticks, stepSize: 100 } } },
       }),
     });
 
