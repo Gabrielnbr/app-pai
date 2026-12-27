@@ -2368,7 +2368,7 @@ function opcoesBase(cor, extra = {}) {
     interaction: { mode: 'index', intersect: false },
     plugins: {
       legend: { position: 'bottom', labels: { color: cor.texto, usePointStyle: true, boxWidth: 8, padding: 14 } },
-      tooltip: { backgroundColor: cor.fundo, titleColor: cor.texto, bodyColor: cor.texto, borderColor: cor.grade,
+      tooltip: { backgroundColor: cor.fundo, titleColor: cor.texto, bodyColor: cor.texto, footerColor: cor.texto, borderColor: cor.grade,
         borderWidth: 1, padding: 10, usePointStyle: true },
     },
     scales: {
@@ -2521,6 +2521,7 @@ const TURNOS_REL = ['00h–06h', '06h–12h', '12h–18h', '18h–24h'];
 const ehUrina = (tipo) => /urina|xixi|papagaio|sonda|fralda|diurese|comadre/i.test(tipo);
 const comSinal = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toLocaleString('pt-BR');
 const ml = (n) => `${Math.round(n).toLocaleString('pt-BR')} ml`;
+const vezes = (n) => `${n} ${n === 1 ? 'vez' : 'vezes'}`;
 
 /**
  * Contas do balanço hídrico (dia = 00h–24h; turnos de 6 h pela hora do registro). Médias por turno: só dias
@@ -2531,7 +2532,8 @@ function contasHidrico(r) {
   const dias = [];
   for (let k = primeiro; k <= r.hoje; k = somaDias(k, 1)) dias.push(k);
   const porDia = {};
-  for (const k of dias) porDia[k] = { dia: k, entrada: 0, saida: 0, urina: 0, turnosUrina: [0, 0, 0, 0], turnosEntrada: [0, 0, 0, 0] };
+  for (const k of dias) porDia[k] = { dia: k, entrada: 0, saida: 0, urina: 0, vezesUrina: 0,
+    turnosUrina: [0, 0, 0, 0], turnosVezesUrina: [0, 0, 0, 0], turnosEntrada: [0, 0, 0, 0] };
   const tipos = { 'Entrada': {}, 'Saída': {} };
   const nomesUrina = new Set();
   const eventos = r.eventos.filter((e) => porDia[e.data_hora.slice(0, 10)] && tipos[e.sentido]);
@@ -2544,7 +2546,11 @@ function contasHidrico(r) {
     if (e.sentido === 'Entrada') { d.entrada += v; d.turnosEntrada[t] += v; }
     else {
       d.saida += v;
-      if (ehUrina(e.tipo)) { d.urina += v; d.turnosUrina[t] += v; nomesUrina.add(e.tipo); }
+      if (ehUrina(e.tipo)) {   // cada registro de urina = 1 vez
+        d.urina += v; d.turnosUrina[t] += v;
+        d.vezesUrina++; d.turnosVezesUrina[t]++;
+        nomesUrina.add(e.tipo);
+      }
     }
   }
   const linhas = dias.map((k) => ({ ...porDia[k], saldo: porDia[k].entrada - porDia[k].saida }));
@@ -2597,9 +2603,9 @@ function desenharHidrico() {
   const tabela = el('details', { class: 'cartao tabela-rel' },
     el('summary', {}, 'Ver os números em tabela'),
     el('div', { class: 'rolagem' }, el('table', {},
-      el('thead', {}, el('tr', {}, ['Dia', 'Entrada (ml)', 'Saída (ml)', 'Urina (ml)', 'Saldo (ml)', ...TURNOS_REL.map((t) => `Urina ${t}`)].map((t) => el('th', {}, t)))),
+      el('thead', {}, el('tr', {}, ['Dia', 'Entrada (ml)', 'Saída (ml)', 'Urina (ml)', 'Urina (vezes)', 'Saldo (ml)', ...TURNOS_REL.map((t) => `Urina ${t}`)].map((t) => el('th', {}, t)))),
       el('tbody', {}, [...c.linhas].reverse().map((l) => el('tr', {},
-        el('td', {}, diaMes(l.dia)), el('td', {}, String(l.entrada)), el('td', {}, String(l.saida)), el('td', {}, String(l.urina)),
+        el('td', {}, diaMes(l.dia)), el('td', {}, String(l.entrada)), el('td', {}, String(l.saida)), el('td', {}, String(l.urina)), el('td', {}, String(l.vezesUrina)),
         el('td', {}, comSinal(l.saldo)), l.turnosUrina.map((v) => el('td', {}, String(v)))))))));
 
   preencher(tela, topo,
@@ -2614,10 +2620,10 @@ function desenharHidrico() {
     secao('Saldo do dia: entrada − saída', 'Acima de zero: entrou mais do que saiu (positivo). Abaixo: saiu mais (negativo). Hoje ainda está acontecendo.', g.saldo),
 
     el('h3', { class: 'titulo-secao' }, 'Urina'),
-    secao('Cada xixi ao longo do tempo', (c.nomesUrina.length ? `Cada ponto é uma saída de urina, em ml (tipos: ${c.nomesUrina.join(', ')}). Os picos mostram os maiores volumes.`
+    secao('Quantas vezes fez xixi por dia', (c.nomesUrina.length ? `A altura da coluna é o número de vezes no dia; cada registro de urina conta 1 vez (tipos: ${c.nomesUrina.join(', ')}). Hoje ainda está acontecendo.`
       : 'Nenhuma saída de urina no período.') + ' Conta como urina a saída cujo tipo tem urina, xixi, papagaio, sonda, fralda, diurese ou comadre no nome.',
     c.urina.length ? g.urina : semDados('Sem dados para desenhar.')),
-    secao('Urina por turno, dia a dia', 'Soma dos ml de cada turno de 6 horas. A altura da coluna é o total de urina do dia.',
+    secao('Urina por turno, dia a dia', 'Soma dos ml de cada turno de 6 horas. A altura da coluna é o total de urina do dia. Toque na coluna para ver os ml e quantas vezes em cada turno.',
       c.urina.length ? g.urinaDia : semDados('Sem dados para desenhar.')),
     secao('Em que turno faz mais xixi', `Urina por turno, em ml por dia. ${notaMedia}`, c.urina.length ? g.urinaMedia : semDados('Sem dados para desenhar.')),
     secao('Saídas por tipo', 'Total no período, em ml, por onde saiu (papagaio, sonda de alívio, drenagem, vômito…).',
@@ -2658,6 +2664,17 @@ function desenharHidrico() {
       }),
     });
 
+    // frequência: quantas vezes fez xixi em cada dia
+    novo(g.urina, {
+      type: 'bar',
+      data: { labels: rotulos, datasets: [{ label: 'Xixi', data: c.linhas.map((l) => l.vezesUrina), backgroundColor: cor.saida,
+        borderRadius: 4, borderSkipped: 'start', maxBarThickness: 32 }] },
+      options: opcoesBase(cor, {
+        plugins: { legend: { display: false }, tooltip: dica({ callbacks: { label: (x) => `Xixi: ${vezes(x.raw)}` } }) },
+        scales: { x: base.scales.x, y: { ...base.scales.y, title: { display: true, text: 'vezes', color: cor.suave } } },
+      }),
+    });
+
     // cada registro no tempo: eixo x contínuo, com uma marca por dia
     const inicioMs = new Date(c.primeiro + 'T00:00').getTime();
     const fimMs = new Date(somaDias(r.hoje, 1) + 'T00:00').getTime();
@@ -2675,22 +2692,26 @@ function desenharHidrico() {
         scales: { x: eixoTempo, y: { ...base.scales.y, title: { display: true, text: 'ml', color: cor.suave } } },
       }),
     });
-    noTempo(g.urina, c.urina, 'Urina', cor.saida);
     noTempo(g.entrada, c.entradas, 'Entrada', cor.entrada);
 
-    // por turno, dia a dia: colunas empilhadas, um tom de azul por turno
-    const porTurnoDia = (alvo, campo) => novo(alvo, {
+    // por turno, dia a dia: colunas empilhadas, um tom de azul por turno; com campoVezes, a dica diz também quantas vezes
+    const porTurnoDia = (alvo, campo, campoVezes) => novo(alvo, {
       type: 'bar',
       data: { labels: rotulos, datasets: TURNOS_REL.map((t, i) => ({ label: t, data: c.linhas.map((l) => l[campo][i]),
         backgroundColor: cor.turnos[i], borderColor: cor.fundo, borderWidth: { top: 2 }, borderSkipped: 'start', maxBarThickness: 32 })) },
       options: opcoesBase(cor, {
         plugins: { ...base.plugins, tooltip: dica({ filter: (x) => x.raw > 0, callbacks: {
-          label: (x) => `${x.dataset.label}: ${ml(x.raw)}`,
-          footer: (itens) => itens.length ? `Total do dia: ${ml(c.linhas[itens[0].dataIndex][campo].reduce((a, b) => a + b, 0))}` : '' } }) },
+          label: (x) => `${x.dataset.label}: ${ml(x.raw)}${campoVezes ? ` · ${vezes(c.linhas[x.dataIndex][campoVezes][x.datasetIndex])}` : ''}`,
+          footer: (itens) => {
+            if (!itens.length) return '';
+            const l = c.linhas[itens[0].dataIndex];
+            const soma = (k) => l[k].reduce((a, b) => a + b, 0);
+            return `Total do dia: ${ml(soma(campo))}${campoVezes ? ` · ${vezes(soma(campoVezes))}` : ''}`;
+          } } }) },
         scales: { x: { ...base.scales.x, stacked: true }, y: { ...base.scales.y, stacked: true } },
       }),
     });
-    porTurnoDia(g.urinaDia, 'turnosUrina');
+    porTurnoDia(g.urinaDia, 'turnosUrina', 'turnosVezesUrina');
     porTurnoDia(g.entradaDia, 'turnosEntrada');
 
     // média por turno: quatro colunas, nos mesmos tons dos turnos
@@ -2715,7 +2736,7 @@ function desenharHidrico() {
           indexAxis: 'y',
           interaction: { mode: 'index', intersect: false, axis: 'y' },
           plugins: { legend: { display: false }, tooltip: dica({ callbacks: {
-            label: (x) => { const t = lista[x.dataIndex]; return `${ml(t.ml)} · ${t.n} ${t.n === 1 ? 'vez' : 'vezes'} · ${Math.round(100 * t.ml / total)}%`; } } }) },
+            label: (x) => { const t = lista[x.dataIndex]; return `${ml(t.ml)} · ${vezes(t.n)} · ${Math.round(100 * t.ml / total)}%`; } } }) },
           scales: {
             x: { beginAtZero: true, ticks: { color: cor.suave, precision: 0 }, grid: { color: cor.grade }, border: { display: false } },
             y: { ticks: { color: cor.texto }, grid: { display: false } },
