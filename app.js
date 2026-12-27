@@ -2368,7 +2368,7 @@ function opcoesBase(cor, extra = {}) {
     interaction: { mode: 'index', intersect: false },
     plugins: {
       legend: { position: 'bottom', labels: { color: cor.texto, usePointStyle: true, boxWidth: 8, padding: 14 } },
-      tooltip: { backgroundColor: cor.fundo, titleColor: cor.texto, bodyColor: cor.texto, borderColor: cor.grade,
+      tooltip: { backgroundColor: cor.fundo, titleColor: cor.texto, bodyColor: cor.texto, footerColor: cor.texto, borderColor: cor.grade,
         borderWidth: 1, padding: 10, usePointStyle: true },
     },
     scales: {
