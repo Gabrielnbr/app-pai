@@ -393,6 +393,13 @@ main.medio { max-width: 880px; }
 .cartao-grafico h3 { margin: 0 0 4px; font-size: 1.05rem; }
 .cartao-grafico .nota { margin: 0 0 10px; font-size: 0.88rem; }
 .grafico { position: relative; height: 300px; }
+/* urina hora a hora (0.25.2): resumo dos turnos em cima; 44px é a largura do eixo dos gráficos */
+.urina-caixas { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0 0 12px 44px; text-align: center; white-space: nowrap; font-size: 0.88rem; font-variant-numeric: tabular-nums; }
+.urina-caixas > div { display: grid; align-content: start; padding: 2px; border-left: 1px solid var(--borda); }
+.urina-caixas > div:first-child { border-left: 0; }
+.urina-caixas .suave { color: var(--suave); }
+.urina-horas .nota { margin: 0 0 4px; }
+.urina-horas .grafico + .nota { margin-top: 14px; }
 .destaque-numero { display: grid; gap: 2px; margin-bottom: 14px; padding: 14px 16px; }
 .destaque-numero strong { font-size: 2.2rem; line-height: 1.1; }
 .tabela-rel summary { cursor: pointer; font-weight: 600; }
@@ -402,7 +409,7 @@ main.medio { max-width: 880px; }
 .tabela-rel th:first-child, .tabela-rel td:first-child { text-align: left; }
 .tabela-rel th { color: var(--suave); font-weight: 600; }
 .btn-apagar { margin-top: 12px; }
-@media (max-width: 480px) { .grafico { height: 260px; } .menu button { font-size: 0.72rem; } }
+@media (max-width: 480px) { .grafico { height: 260px; } .urina-caixas { font-size: 0.76rem; } .menu button { font-size: 0.72rem; } }
 #dlg-pergunta.perigo .btn-sim { background: #c62828; }
 #dlg-pergunta.perigo .btn-nao { background: var(--cartao); color: var(--texto); border: 1px solid var(--borda); }
 
@@ -465,6 +472,7 @@ dialog.gaveta {
 .estoque-movs .sai { color: var(--erro); }
 .estoque-movs .entra { color: var(--ok); }
 .estoque-ajuda { margin-top: 14px; padding: 14px 16px; font-size: 0.92rem; }
+.grafico-vezes { height: 170px; }
 .grafico-baixo { height: 220px; margin-top: 10px; }
 .tabela-med { border-collapse: collapse; width: 100%; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .tabela-med th, .tabela-med td { padding: 6px 8px; border-bottom: 1px solid var(--borda); text-align: right; }

@@ -2522,6 +2522,8 @@ const ehUrina = (tipo) => /urina|xixi|papagaio|sonda|fralda|diurese|comadre/i.te
 const comSinal = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toLocaleString('pt-BR');
 const ml = (n) => `${Math.round(n).toLocaleString('pt-BR')} ml`;
 const vezes = (n) => `${n} ${n === 1 ? 'vez' : 'vezes'}`;
+/** Média de vezes, com até uma casa decimal: "1,2 vez", "3,4 vezes" (abaixo de 2 fica no singular). */
+const vezesMedia = (n) => { const x = Math.round(n * 10) / 10; return `${x.toLocaleString('pt-BR')} ${x < 2 ? 'vez' : 'vezes'}`; };
 
 /**
  * Contas do balanço hídrico (dia = 00h–24h; turnos de 6 h pela hora do registro). Médias por turno: só dias
@@ -2533,13 +2535,15 @@ function contasHidrico(r) {
   for (let k = primeiro; k <= r.hoje; k = somaDias(k, 1)) dias.push(k);
   const porDia = {};
   for (const k of dias) porDia[k] = { dia: k, entrada: 0, saida: 0, urina: 0, vezesUrina: 0,
-    turnosUrina: [0, 0, 0, 0], turnosVezesUrina: [0, 0, 0, 0], turnosEntrada: [0, 0, 0, 0] };
+    turnosUrina: [0, 0, 0, 0], turnosVezesUrina: [0, 0, 0, 0], turnosEntrada: [0, 0, 0, 0],
+    horasUrina: Array(24).fill(0), horasVezesUrina: Array(24).fill(0) };
   const tipos = { 'Entrada': {}, 'Saída': {} };
   const nomesUrina = new Set();
   const eventos = r.eventos.filter((e) => porDia[e.data_hora.slice(0, 10)] && tipos[e.sentido]);
   for (const e of eventos) {
     const d = porDia[e.data_hora.slice(0, 10)];
-    const t = Math.min(3, Math.floor(Number(e.data_hora.slice(11, 13)) / 6));
+    const h = Number(e.data_hora.slice(11, 13));
+    const t = Math.min(3, Math.floor(h / 6));
     const v = e.volume_ml || 0;
     const tp = tipos[e.sentido][e.tipo] || (tipos[e.sentido][e.tipo] = { ml: 0, n: 0 });
     tp.ml += v; tp.n++;
@@ -2549,6 +2553,7 @@ function contasHidrico(r) {
       if (ehUrina(e.tipo)) {   // cada registro de urina = 1 vez
         d.urina += v; d.turnosUrina[t] += v;
         d.vezesUrina++; d.turnosVezesUrina[t]++;
+        d.horasUrina[h] += v; d.horasVezesUrina[h]++;
         nomesUrina.add(e.tipo);
       }
     }
@@ -2556,13 +2561,17 @@ function contasHidrico(r) {
   const linhas = dias.map((k) => ({ ...porDia[k], saldo: porDia[k].entrada - porDia[k].saida }));
   const completos = linhas.length > 1 ? linhas.slice(0, -1) : linhas;
   const mediaTurno = (campo) => [0, 1, 2, 3].map((i) => Math.round(completos.reduce((s, l) => s + l[campo][i], 0) / completos.length));
+  // urina hora a hora (24) e por turno (4), nos dias completos: total de ml, total de vezes e em quantos dias aconteceu
+  const somarUrina = (campoMl, campoVezes, n) => Array.from({ length: n }, (_, i) => completos.reduce((s, l) => (
+    { ml: s.ml + l[campoMl][i], n: s.n + l[campoVezes][i], dias: s.dias + (l[campoVezes][i] ? 1 : 0) }), { ml: 0, n: 0, dias: 0 }));
   const ordenar = (o) => Object.entries(o).map(([nome, v]) => ({ nome, ...v })).sort((a, b) => b.ml - a.ml);
   return {
     primeiro, linhas, diasCompletos: completos.length,
     urina: eventos.filter((e) => e.sentido === 'Saída' && ehUrina(e.tipo)),
     entradas: eventos.filter((e) => e.sentido === 'Entrada'),
     nomesUrina: [...nomesUrina],
-    mediaUrina: mediaTurno('turnosUrina'), mediaEntrada: mediaTurno('turnosEntrada'),
+    urinaPorHora: somarUrina('horasUrina', 'horasVezesUrina', 24), urinaPorTurno: somarUrina('turnosUrina', 'turnosVezesUrina', 4),
+    mediaEntrada: mediaTurno('turnosEntrada'),
     tiposSaida: ordenar(tipos['Saída']), tiposEntrada: ordenar(tipos['Entrada']),
   };
 }
@@ -2593,13 +2602,21 @@ function desenharHidrico() {
   const hoje = c.linhas[c.linhas.length - 1];
   const canvas = () => el('div', { class: 'grafico' }, el('canvas', { role: 'img' }));
   const canvasBaixo = (n) => el('div', { class: 'grafico', style: `height:${Math.max(140, 56 + n * 40)}px` }, el('canvas', { role: 'img' }));
-  const g = { saldo: canvas(), urina: canvas(), urinaDia: canvas(), urinaMedia: canvas(), tiposSaida: canvasBaixo(c.tiposSaida.length),
+  const g = { saldo: canvas(), urina: canvas(), urinaDia: canvas(), urinaHoraMl: canvas(), urinaHoraVezes: canvas(), tiposSaida: canvasBaixo(c.tiposSaida.length),
     entrada: canvas(), entradaDia: canvas(), entradaMedia: canvas(), tiposEntrada: canvasBaixo(c.tiposEntrada.length) };
   const secao = (titulo, nota, grafico) => el('section', { class: 'cartao cartao-grafico' }, el('h3', {}, titulo), el('p', { class: 'nota' }, nota), grafico);
   const semDados = (texto) => el('p', { class: 'nota' }, texto);
   const notaMedia = c.diasCompletos === c.linhas.length
     ? `Média de ${c.diasCompletos} ${c.diasCompletos === 1 ? 'dia' : 'dias'}.`
     : `Média dos ${c.diasCompletos} ${c.diasCompletos === 1 ? 'dia completo' : 'dias completos'} (hoje fica de fora até acabar); dia sem registro conta 0.`;
+  // urina hora a hora: em cima o resumo de cada turno (caixa de 6 horas), alinhado com as colunas dos dois gráficos
+  g.urinaHoraVezes.classList.add('grafico-vezes');
+  const urinaHoras = el('div', { class: 'urina-horas' },
+    el('div', { class: 'urina-caixas' }, c.urinaPorTurno.map((t, i) => el('div', {},
+      el('strong', {}, TURNOS_REL[i]), el('span', {}, ml(t.ml / c.diasCompletos)),
+      el('span', {}, vezesMedia(t.n / c.diasCompletos)), t.n ? el('span', { class: 'suave' }, `${ml(t.ml / t.n)}/vez`) : null))),
+    el('p', { class: 'nota' }, 'Volume: ml em cada hora, por dia'), g.urinaHoraMl,
+    el('p', { class: 'nota' }, 'Frequência: vezes em cada hora, por dia'), g.urinaHoraVezes);
   const tabela = el('details', { class: 'cartao tabela-rel' },
     el('summary', {}, 'Ver os números em tabela'),
     el('div', { class: 'rolagem' }, el('table', {},
@@ -2625,7 +2642,8 @@ function desenharHidrico() {
     c.urina.length ? g.urina : semDados('Sem dados para desenhar.')),
     secao('Urina por turno, dia a dia', 'Soma dos ml de cada turno de 6 horas. A altura da coluna é o total de urina do dia. Toque na coluna para ver os ml e quantas vezes em cada turno.',
       c.urina.length ? g.urinaDia : semDados('Sem dados para desenhar.')),
-    secao('Em que turno faz mais xixi', `Urina por turno, em ml por dia. ${notaMedia}`, c.urina.length ? g.urinaMedia : semDados('Sem dados para desenhar.')),
+    secao('Xixi hora a hora, em cada turno', `Quanto e quantas vezes, dentro de cada turno de 6 horas. ${notaMedia} Toque numa coluna para ver os números da hora.`,
+      c.urinaPorTurno.some((t) => t.n) ? urinaHoras : semDados('Sem dados para desenhar.')),
     secao('Saídas por tipo', 'Total no período, em ml, por onde saiu (papagaio, sonda de alívio, drenagem, vômito…).',
       c.tiposSaida.length ? g.tiposSaida : semDados('Nenhuma saída no período.')),
 
@@ -2714,6 +2732,32 @@ function desenharHidrico() {
     porTurnoDia(g.urinaDia, 'turnosUrina', 'turnosVezesUrina');
     porTurnoDia(g.entradaDia, 'turnosEntrada');
 
+    // urina hora a hora: 24 colunas no tom do turno, com um risco entre os turnos; o eixo tem largura fixa para alinhar com o resumo
+    const riscoTurnos = { id: 'riscoTurnos', beforeDatasetsDraw: ({ ctx, chartArea: a, scales: { x } }) => {
+      ctx.save(); ctx.strokeStyle = cor.suave; ctx.globalAlpha = 0.6; ctx.lineWidth = 1;
+      for (const h of [6, 12, 18]) {
+        const px = Math.round((x.getPixelForValue(h - 1) + x.getPixelForValue(h)) / 2) + 0.5;
+        ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke();
+      }
+      ctx.restore();
+    } };
+    const porHora = (alvo, valores) => novo(alvo, {
+      type: 'bar', plugins: [riscoTurnos],
+      data: { labels: valores.map((_, h) => `${h}h`), datasets: [{ label: 'Urina', data: valores, backgroundColor: valores.map((_, h) => cor.turnos[Math.floor(h / 6)]),
+        borderRadius: 3, borderSkipped: 'start', categoryPercentage: 1, barPercentage: 0.78 }] },
+      options: opcoesBase(cor, {
+        plugins: { legend: { display: false }, tooltip: dica({ displayColors: false, callbacks: {
+          title: (x) => { const h = x[0].dataIndex; return `Das ${h}h às ${h + 1}h`; },
+          label: (x) => { const u = c.urinaPorHora[x.dataIndex];
+            return u.n ? [`${ml(u.ml / c.diasCompletos)} por dia, em média`, `${vezesMedia(u.n / c.diasCompletos)} por dia, ${ml(u.ml / u.n)} cada`,
+              `Aconteceu em ${u.dias} de ${c.diasCompletos} ${c.diasCompletos === 1 ? 'dia' : 'dias'}`] : 'Nenhum registro'; } } }) },
+        scales: { x: { ...base.scales.x, ticks: { ...base.scales.x.ticks, autoSkip: false, callback: (_, h) => (h % 3 ? '' : `${h}h`) } },
+          y: { ...base.scales.y, ticks: { ...base.scales.y.ticks, maxTicksLimit: 6 }, afterFit: (eixo) => { eixo.width = 44; } } },
+      }),
+    });
+    porHora(g.urinaHoraMl, c.urinaPorHora.map((u) => u.ml / c.diasCompletos));
+    porHora(g.urinaHoraVezes, c.urinaPorHora.map((u) => u.n / c.diasCompletos));
+
     // média por turno: quatro colunas, nos mesmos tons dos turnos
     const mediaTurno = (alvo, medias, oQue) => novo(alvo, {
       type: 'bar',
@@ -2722,7 +2766,6 @@ function desenharHidrico() {
       options: opcoesBase(cor, { plugins: { legend: { display: false },
         tooltip: dica({ callbacks: { label: (x) => `${oQue}: ${ml(x.raw)} por dia, em média` } }) } }),
     });
-    mediaTurno(g.urinaMedia, c.mediaUrina, 'Urina');
     mediaTurno(g.entradaMedia, c.mediaEntrada, 'Entrada');
 
     // por tipo: barras deitadas, do maior para o menor
