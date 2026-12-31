@@ -124,11 +124,12 @@ input {
   left: 50%;
   bottom: 84px;
   z-index: 20;
-  max-width: 92vw;
+  width: max-content;
+  max-width: min(92vw, 460px);
   text-align: center;
   transform: translateX(-50%);
   padding: 10px 16px;
-  border-radius: 999px;
+  border-radius: 18px;
   background: var(--texto);
   color: var(--fundo);
 }

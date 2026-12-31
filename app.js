@@ -41,7 +41,8 @@ function gravarJson(chave, valor) {
   try {
     if (valor === null || valor === undefined) localStorage.removeItem(chave);
     else localStorage.setItem(chave, JSON.stringify(valor));
-  } catch (e) { /* navegador sem armazenamento */ }
+    return true;
+  } catch (e) { return false; /* navegador sem armazenamento, ou cheio */ }
 }
 const lerSessao = () => lerTexto(CH_SESSAO);
 
@@ -50,7 +51,7 @@ const lerSessao = () => lerTexto(CH_SESSAO);
 /** Chama uma ação do servidor. Sem cabeçalhos extras para o navegador não fazer pré-verificação (CORS). */
 async function chamar(acao, dados = {}) {
   const controle = new AbortController();
-  const limite = setTimeout(() => controle.abort(), ESPERA_MAX_MS);
+  const limite = setTimeout(() => controle.abort(), acao === 'lote' ? 2 * ESPERA_MAX_MS : ESPERA_MAX_MS);
   let r;
   try {
     const resp = await fetch(API_URL, {
@@ -79,21 +80,46 @@ async function chamar(acao, dados = {}) {
 
 // ---------------------------------------------------------------- fila de envios
 
-const fila = () => lerJson(CH_FILA, []);
-const recusados = () => lerJson(CH_RECUSADOS, []);
+const LOTE = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao', 'registrar_baixa'];
+const MAX_FALHAS = 15;       // erro do servidor seguidas vezes no mesmo registro: vai para "Não salvos"
+
+// Se o aparelho não consegue guardar (armazenamento cheio ou bloqueado), as listas ficam na memória até o app fechar.
+const soNaMemoria = {};
+const lerLista = (chave) => soNaMemoria[chave] || lerJson(chave, []);
+function gravarLista(chave, lista) {
+  if (gravarJson(chave, lista.length ? lista : null)) delete soNaMemoria[chave];
+  else soNaMemoria[chave] = lista;
+}
+const fila = () => lerLista(CH_FILA);
+const recusados = () => lerLista(CH_RECUSADOS);
+const mudarNaFila = (uids, mudar) => gravarLista(CH_FILA, fila().map((x) => (uids.includes(x.uid) ? { ...x, ...mudar(x) } : x)));
 
 function novoUid() {
   return (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 }
 
-/** Guarda o registro no aparelho e envia em segundo plano. A tela já mostra como feito. */
+/** Guarda o registro no aparelho e envia em segundo plano. "Salvo" só aparece quando a planilha confirma. */
 function enfileirar(acao, dados, descricao) {
-  const item = { uid: novoUid(), acao, dados, descricao, criado: Date.now(), tentativas: 0, erro: '' };
+  const item = { uid: novoUid(), acao, dados, descricao, criado: Date.now(), tentativas: 0, erro: '', saiu: false };
   item.dados.uid = item.uid;
-  gravarJson(CH_FILA, [...fila(), item]);
+  gravarLista(CH_FILA, [...fila(), item]);
+  const n = fila().length;
+  avisar(soNaMemoria[CH_FILA] ? '⬆ Enviando… Este aparelho está sem espaço para guardar: não feche o app até aparecer “Salvo”.'
+    : `⬆ Enviando ${n > 1 ? n + ' registros' : ''}… espere o “Salvo”.`.replace(' …', '…'));
   atualizarIndicador();
   processarFila();
   return item;
+}
+
+/** Devolve um "não salvo" para a fila (mesmo uid: se já tinha sido gravado, o servidor não repete). */
+function tentarDeNovo(uid) {
+  const item = recusados().find((x) => x.uid === uid);
+  if (!item) return;
+  gravarLista(CH_FILA, [...fila(), { ...item, tentativas: 0, falhas: 0, erro: '', saiu: true }]);
+  gravarLista(CH_RECUSADOS, recusados().filter((x) => x.uid !== uid));
+  avisar('⬆ Enviando… espere o “Salvo”.');
+  atualizarIndicador();
+  processarFila();
 }
 
 /** Telas que releem quando um envio chega à planilha: [buscar, redesenhar]. Outros arquivos acrescentam as suas. */
@@ -104,6 +130,18 @@ const RELER = {
 };
 let processando = false;
 let reenvio = null;
+let emVoo = [];            // uids do pedido que está no ar
+
+/** O que vai para o servidor: quando a pessoa salvou e se este registro já tinha sido enviado (fila de versão antiga: talvez). */
+const paraEnvio = (item) => ({ ...item.dados, uid: item.uid, criado: item.criado, reenvio: item.saiu !== false });
+
+/** Os próximos a enviar: os registros comuns do começo da fila vão juntos, se o servidor aceita; o resto, um a um. */
+function proximoGrupo(itens) {
+  const max = (estado && estado.lote) || 1;
+  let n = 0;
+  while (n < max && n < itens.length && LOTE.includes(itens[n].acao)) n++;
+  return itens.slice(0, Math.max(1, n));
+}
 
 async function processarFila() {
   if (processando || !lerSessao()) return;
@@ -112,43 +150,83 @@ async function processarFila() {
   let ultimaTela = null;
   let recarregar = false;
   let chegou = false;       // algo foi gravado: o Histórico aberto se atualiza
+  let recusou = false;
+  let caiu = false;
+  const adiados = new Set();   // o servidor falhou neles agora: ficam para a próxima passada
   try {
     for (;;) {
-      const item = fila()[0];
-      if (!item) break;
+      const pendentes = fila().filter((x) => !adiados.has(x.uid));
+      if (!pendentes.length) break;
+      const grupo = proximoGrupo(pendentes);
+      const junto = grupo.length > 1;
+      const uids = grupo.map((x) => x.uid);
+      const envios = grupo.map((x) => ({ acao: x.acao, dados: paraEnvio(x) }));
+      mudarNaFila(uids, () => ({ saiu: true }));
+      emVoo = uids;
       let r;
       try {
-        r = await chamar(item.acao, item.dados);
+        r = junto ? await chamar('lote', { itens: envios }) : await chamar(envios[0].acao, envios[0].dados);
       } catch (err) {
-        gravarJson(CH_FILA, fila().map((x) => (x.uid === item.uid
-          ? { ...x, tentativas: x.tentativas + 1, erro: 'Sem conexão. Tentando de novo…' } : x)));
-        reenvio = setTimeout(processarFila, REENVIO_MS);
-        return;
+        if (grupo.some((x) => !x.tentativas)) avisar('Sem conexão: guardado neste aparelho, ainda NÃO está na planilha. Abra o app com internet para enviar.', 10);
+        mudarNaFila(uids, (x) => ({ tentativas: x.tentativas + 1, erro: 'Sem conexão. Tentando de novo…' }));
+        caiu = true;
+        break;
       }
-      if (!r.ok && r.sair) return; // sessão venceu: a fila espera o próximo login
-      gravarJson(CH_FILA, fila().filter((x) => x.uid !== item.uid));
-      if (r.ok) {
-        chegou = true;
-        if (r.hoje) ultimaTela = r;           // dose: a resposta já traz a tela Hoje atualizada
-        else if (r.repetido) recarregar = true;
-        // sinais, hídrico, evacuação: salvo; nada a redesenhar
-      } else {
-        gravarJson(CH_RECUSADOS, [...recusados(), { ...item, erro: r.erro, quando: Date.now() }]);
-        avisar('Um registro NÃO foi salvo: ' + r.erro + ' (veja em Envios)', 10);
-        recarregar = true;
-      }
+      if (!r.ok && r.sair) { avisar(''); return; }   // sessão venceu: a fila espera o próximo login
+      if (junto && !r.ok && r.erro === 'Ação desconhecida.') { estado.lote = 0; continue; }   // servidor antigo
+      if (junto ? r.tela : r.hoje) ultimaTela = junto ? r.tela : r;     // dose: já vem a tela Hoje atualizada
+      const resultados = junto && r.ok ? r.resultados : grupo.map(() => r);
+      grupo.forEach((item, i) => {
+        const x = resultados[i] || { adiado: true };
+        if (x.adiado) return;                         // não deu tempo neste pedido: vai no próximo
+        if (x.ok) {
+          chegou = true;
+          if (x.repetido) recarregar = true;
+        } else if ((x.tente || /^Erro no servidor/.test(x.erro)) && (item.falhas || 0) + 1 < MAX_FALHAS) {
+          adiados.add(item.uid);
+          mudarNaFila([item.uid], (y) => ({ tentativas: y.tentativas + 1, falhas: (y.falhas || 0) + 1, erro: 'A planilha estava ocupada. Tentando de novo…' }));
+          return;
+        } else {
+          gravarLista(CH_RECUSADOS, [...recusados(), { ...item, saiu: true, erro: x.erro, quando: Date.now() }]);
+          avisar('Um registro NÃO foi salvo: ' + x.erro + ' (toque em “não salvo”, no alto)', 12);
+          recarregar = recusou = true;
+        }
+        gravarLista(CH_FILA, fila().filter((y) => y.uid !== item.uid));
+      });
     }
+    if (caiu || adiados.size) reenvio = setTimeout(processarFila, REENVIO_MS);
+    if (adiados.size && !caiu && !recusou) avisar('A planilha está ocupada: guardado neste aparelho, o app tenta de novo sozinho.', 6);
+    else if (chegou && !caiu && !recusou) avisar('✓ Salvo na planilha', 3);
   } finally {
     processando = false;
+    emVoo = [];
     atualizarIndicador();
   }
-  if (recarregar) carregarHoje(true);
+  if (recarregar && !caiu) carregarHoje(true);
   else if (ultimaTela) receberHoje(ultimaTela);
   // Histórico e Escala abertos: relê depois que algo chegou à planilha; senão só redesenha (contagem de pendentes).
   const reler = RELER[telaAtual];
-  if (reler && (chegou || recarregar)) reler[0]();
+  if (reler && !caiu && (chegou || recarregar)) reler[0]();
   else if (reler && !$(telaAtual).querySelector('form')) reler[1]();
 }
+
+/**
+ * O app foi para segundo plano ou está fechando: manda de uma vez o que ainda espera a vez. O pedido termina mesmo com
+ * a página fechada; ninguém lê a resposta, então o registro continua na fila e é conferido na volta (o uid evita repetir).
+ */
+function despacharAoSair() {
+  if (!lerSessao() || !estado || !estado.lote) return;
+  const espera = fila().filter((x) => LOTE.includes(x.acao) && !emVoo.includes(x.uid));
+  for (let i = 0; i < espera.length; i += estado.lote) {
+    const grupo = espera.slice(i, i + estado.lote);
+    const dados = { itens: grupo.map((x) => ({ acao: x.acao, dados: paraEnvio(x) })) };
+    mudarNaFila(grupo.map((x) => x.uid), () => ({ saiu: true }));
+    try {
+      fetch(API_URL, { method: 'POST', keepalive: true, body: JSON.stringify({ acao: 'lote', dados, sessao: lerSessao() }) }).catch(() => {});
+    } catch (e) { /* fica na fila */ }
+  }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) despacharAoSair(); else processarFila(); });
 
 window.addEventListener('online', () => { conexao.online = true; atualizarIndicador(); processarFila(); });
 window.addEventListener('offline', () => { conexao.online = false; atualizarIndicador(); });
@@ -202,6 +280,7 @@ function agoraLocal() {
   return d.toISOString().slice(0, 16);
 }
 const horaDe = (d) => new Date(d).toTimeString().slice(0, 5);
+const diaHora = (d) => `${new Date(d).toLocaleDateString('pt-BR').slice(0, 5)} às ${horaDe(d)}`;
 const ehAdmin = () => estado && estado.usuario.perfil === 'admin';
 
 // ---------------------------------------------------------------- navegação
@@ -209,7 +288,7 @@ const ehAdmin = () => estado && estado.usuario.perfil === 'admin';
 const DESENHAR = {
   'tela-hoje': () => estado && desenharHoje(estado),
   'tela-registrar': () => desenharRegistrar(),
-  'tela-historico': () => { desenharHistorico(); carregarHistorico(); },   // mostra o guardado e atualiza por trás
+  'tela-historico': () => { limparHistorico(); desenharHistorico(); carregarHistorico(); },   // mostra o guardado e atualiza por trás
   'tela-escala': () => { desenharEscala(); carregarEscala(); },
   'tela-cadastros': () => { desenharCadastros(); carregarCadastros(); },
   'tela-relatorios': () => { desenharGraficos(); carregarRelatorio(); },
@@ -453,13 +532,17 @@ $('form-login').addEventListener('submit', async (ev) => {
 
 $('btn-sair').addEventListener('click', async () => {
   const n = fila().length;
-  if (n && !(await perguntar({
+  const nr = recusados().length;
+  const partes = [n ? `${n} registro(s) ainda não enviado(s)` : '', nr ? `${nr} registro(s) não salvo(s)` : ''].filter(Boolean);
+  if (partes.length && !(await perguntar({
     titulo: 'Sair do app?',
-    texto: `Há ${n} registro(s) ainda não enviado(s) para a planilha. Se sair agora, eles se perdem.`,
-    sim: 'Sair mesmo assim', nao: 'Ficar',
+    texto: `Há ${partes.join(' e ')} neste aparelho. Se sair agora, eles se perdem. Toque em “Ficar” e depois no aviso do alto da tela para resolver.`,
+    sim: 'Sair mesmo assim', nao: 'Ficar', perigo: true,
   }))) return;
   try { await chamar('sair'); } catch (e) { /* sai do aparelho mesmo sem internet */ }
-  for (const ch of [CH_SESSAO, CH_HOJE, CH_FILA, CH_RECUSADOS, CH_HISTORICO, CH_ESCALA, CH_RELATORIO, CH_REL_HIDRICO]) gravarJson(ch, null);
+  for (const ch of [CH_SESSAO, CH_HOJE, CH_HISTORICO, CH_ESCALA, CH_RELATORIO, CH_REL_HIDRICO]) gravarJson(ch, null);
+  gravarLista(CH_FILA, []);
+  gravarLista(CH_RECUSADOS, []);
   gravarJson('saudepai.cuidados', null);   // orientações e documentos (cuidados.js)
   if (typeof cuidados !== 'undefined') cuidados = null;
   gravarJson('saudepai.estoque', null);          // estoque e medicamentos do Relatório (0.23.0)
@@ -744,7 +827,6 @@ $('form-dose').addEventListener('submit', (ev) => {
   enfileirar(tipo === 'esporadica' ? 'dose_esporadica' : 'registrar_dose', dados, descricao);
   fecharDose();
   desenharHoje(estado);
-  avisar('Registrado ✓', 2);
 });
 
 // ---------------------------------------------------------------- tela Envios
@@ -760,24 +842,25 @@ function desenharEnvios() {
       el('p', {}, el('strong', {}, online ? '● Conectado' : '○ Sem internet')),
       el('p', { class: 'nota' }, conexao.ultimoContato
         ? `Último contato com a planilha: ${horaDe(conexao.ultimoContato)}.` : 'Ainda sem contato com a planilha nesta abertura.'),
-      el('p', { class: 'nota' }, 'O que você registra aparece na hora na tela e fica guardado neste aparelho até chegar à planilha. '
-        + 'Sem internet, o app tenta de novo sozinho.'),
+      el('p', { class: 'nota' }, 'O que você registra fica guardado neste aparelho até chegar à planilha; os outros só veem depois disso. '
+        + 'Sem internet, o app tenta de novo sozinho enquanto estiver aberto.'),
     ),
     el('h2', { class: 'titulo-secao' }, `Aguardando envio (${f.length})`),
     f.length
       ? el('div', { class: 'lista' }, f.map((i) => el('div', { class: 'cartao item-envio' },
         el('strong', {}, i.descricao),
-        el('div', { class: 'nota' }, `Registrado às ${horaDe(i.criado)}` + (i.tentativas ? ` · ${i.tentativas} tentativa(s)` : '')),
+        el('div', { class: 'nota' }, `Registrado em ${diaHora(i.criado)}` + (i.tentativas ? ` · ${i.tentativas} tentativa(s)` : '')),
         i.erro ? el('div', { class: 'nota' }, i.erro) : null)))
       : el('p', { class: 'nota' }, 'Nada pendente: tudo foi salvo na planilha.'),
     f.length ? el('button', { class: 'btn-grande espaco-acima', type: 'button', onclick: () => { avisar('Enviando…', 2); processarFila(); } }, 'Enviar agora') : null,
     rec.length ? el('h2', { class: 'titulo-secao alerta' }, `Não salvos (${rec.length})`) : null,
-    rec.length ? el('p', { class: 'nota' }, 'A planilha recusou estes registros. Confira e registre de novo, se for o caso.') : null,
+    rec.length ? el('p', { class: 'nota' }, 'Estes registros não estão na planilha. Veja o motivo: dá para tentar de novo ou registrar outra vez com o dado certo.') : null,
     rec.length ? el('div', { class: 'lista' }, rec.map((i) => el('div', { class: 'cartao item-envio item-recusado' },
       el('strong', {}, i.descricao),
-      el('div', { class: 'nota' }, `Registrado às ${horaDe(i.criado)} · motivo: ${i.erro}`),
+      el('div', { class: 'nota' }, `Registrado em ${diaHora(i.criado)} · motivo: ${i.erro}`),
+      el('button', { class: 'btn-link', type: 'button', onclick: () => tentarDeNovo(i.uid) }, 'Tentar de novo'), ' · ',
       el('button', { class: 'btn-link', type: 'button', onclick: () => {
-        gravarJson(CH_RECUSADOS, recusados().filter((x) => x.uid !== i.uid));
+        gravarLista(CH_RECUSADOS, recusados().filter((x) => x.uid !== i.uid));
         atualizarIndicador();
         desenharEnvios();
       } }, 'Já conferi, dispensar')))) : null,
@@ -940,7 +1023,6 @@ function salvarRegistro(form, erro, voltar, spec) {
   const pac = estado.varios_pacientes ? ` (${(estado.pacientes.find((p) => p.id === d.paciente_id) || {}).nome || ''})` : '';
   gravarTexto(CH_RESPONSAVEL, d.responsavel_id);
   enfileirar(spec.acao, d, spec.descrever(d) + pac);
-  avisar('Registrado ✓', 2);
   voltar();
 }
 
@@ -1640,7 +1722,7 @@ async function carregarHistorico() {
     if (meu !== pedidoHist) return;                 // chegou outra resposta mais nova (trocou o paciente)
     if (r.ok) {
       historico = { r, quando: Date.now() };
-      gravarJson(CH_HISTORICO, historico);
+      if (!r.escolhido) gravarJson(CH_HISTORICO, historico);   // o período escolhido não fica para a próxima abertura
     } else if (!r.sair) avisar(r.erro, 6);
   } catch (err) {
     if (meu === pedidoHist) avisar(historico ? 'Sem conexão: mostrando o último histórico guardado.' : 'Sem conexão. Tente de novo.', 5);
@@ -1665,9 +1747,19 @@ function rotuloDia(d) {
 
 /** Filtros, busca, ordem e período do Histórico (como em Cadastros). O período vai ao servidor; o resto filtra aqui. */
 const hist = { busca: '', filtros: {}, ordem: 'ocorreu', desc: true, de: '', ate: '' };
-if (historico && historico.r.escolhido) {   // volta no último período escolhido
-  const iso = (k) => `${k.slice(0, 4)}-${k.slice(4, 6)}-${k.slice(6, 8)}`;
-  hist.de = iso(historico.r.de); hist.ate = iso(historico.r.ate);
+
+/** Entrar no Histórico começa sempre nos últimos 5 dias, sem filtro: um período ou filtro esquecido escondia registro novo. */
+function limparHistorico() {
+  Object.assign(hist, { busca: '', filtros: {}, de: '', ate: '' });
+  filtroHist = 'Tudo';
+  if (historico && historico.r.escolhido) historico = null;
+}
+/** Filtros que só valem para alguns tipos: ao trocar de tipo, os que não se aplicam saem (senão a lista fica vazia). */
+const TIPOS_DO_FILTRO = { remedio: ['Tudo', 'Doses', 'Baixas'], situacao: ['Tudo', 'Doses'] };
+function escolherTipoHist(tipo) {
+  filtroHist = tipo;
+  for (const [k, tipos] of Object.entries(TIPOS_DO_FILTRO)) if (!tipos.includes(tipo)) delete hist.filtros[k];
+  desenharHistorico();
 }
 const ORDENS_HIST = { ocorreu: 'Quando ocorreu', lancado: 'Quando foi lançado', responsavel: 'Responsável' };
 const SITUACOES_HIST = ['Administrado', 'Recusado', 'Não administrado', 'Sem registro'];
@@ -1697,7 +1789,7 @@ function desenharHistorico() {
       el('select', { onchange: (ev) => { pacienteHist = ev.target.value; historico = null; desenharHistorico(); carregarHistorico(); } },
         estado.pacientes.map((p) => el('option', { value: p.id, selected: !!r && r.paciente_id === p.id }, p.nome)))) : null,
     el('div', { class: 'chips' }, Object.keys(FILTROS_HIST).map((f) => el('button', {
-      type: 'button', class: 'chip' + (f === filtroHist ? ' ativo' : ''), onclick: () => { filtroHist = f; desenharHistorico(); },
+      type: 'button', class: 'chip' + (f === filtroHist ? ' ativo' : ''), onclick: () => escolherTipoHist(f),
     }, f))),
     pendentes ? el('p', { class: 'etiqueta-envio' }, `⬆ ${pendentes} registro(s) a caminho da planilha: aparecem aqui quando chegarem.`) : null,
   ];
@@ -1791,7 +1883,10 @@ function desenharListaHist() {
     });
     conteudo = lista.length ? [el('div', { class: 'lista' }, lista.map((i) => linhaHist(i, true)))] : [];
   }
-  preencher(caixa, conteudo.length ? conteudo : el('p', { class: 'nota' }, filtrando ? 'Nada com esses filtros.' : 'Nada registrado nesse período.'));
+  const escondidos = todos.length - filtrado.length;
+  const limpar = (nFiltros || palavras.length) && escondidos ? el('p', { class: 'nota' }, `Busca ou filtro ligado: ${escondidos} registro(s) escondido(s). `,
+    el('button', { class: 'btn-link', type: 'button', onclick: () => { hist.busca = ''; hist.filtros = {}; desenharHistorico(); } }, 'Limpar')) : null;
+  preencher(caixa, limpar, conteudo.length ? conteudo : el('p', { class: 'nota' }, filtrando ? 'Nada com esses filtros.' : 'Nada registrado nesse período.'));
 }
 
 /** Resumo do dia; tipo = filtro do Histórico (null = Tudo). Sinais não têm resumo. */
@@ -1924,7 +2019,6 @@ function abrirCorrecao(i) {
       if (problema) return erro(problema);
       if (!Object.keys(d).some((k) => String(d[k] ?? '') !== String(original[k] ?? ''))) return erro('Nada foi alterado.');
       enfileirar('corrigir', { ...d, registro: i.registro, id: i.id }, 'Correção — ' + base.descrever(d));
-      avisar('Correção enviada ✓', 2);
       voltar();
     },
     // D21: o admin apaga (sinais, hídrico, evacuação, dose esporádica). A dose do horário só se corrige.
@@ -1939,7 +2033,6 @@ function abrirCorrecao(i) {
             + 'Uma cópia completa fica guardada na aba log_registros da planilha.',
           sim: 'Apagar', nao: 'Cancelar', perigo: true }))) return;
         enfileirar('apagar', { registro: i.registro, id: i.id }, 'Apagar — ' + desc);
-        avisar('Exclusão enviada ✓', 2);
         voltar();
       } }, '🗑 Apagar registro') : null,
   };
@@ -2216,7 +2309,6 @@ function abrirNovoEscala(r) {
         delete d.local; delete d.local_descricao; delete d.hora_inicio; delete d.hora_fim;
       }
       enfileirar('escala_novo', d, `Escala: ${d.turno} ${d.data.split('-').reverse().join('/')} · ${p.nome}`);
-      avisar('Enviado ✓', 2);
       voltar();
     },
   });
@@ -2237,7 +2329,6 @@ function abrirTroca(p, d, r) {
       if (!dados.motivo) return erro('Escreva o motivo da troca.');
       const novo = grupo.find((x) => x.id === dados.profissional_id);
       enfileirar('escala_trocar', { ...dados, id: p.id }, `Troca: ${p.turno} ${d.data} · ${p.nome} → ${novo.nome}`);
-      avisar('Troca enviada ✓', 2);
       voltar();
     },
   });
@@ -2270,7 +2361,6 @@ function abrirAlterar(p, d, r) {
       enfileirar('escala_alterar', { ...dados, id: p.id },
         `Atendimento mudado: ${d.data} ${p.hora_inicio} ${p.nome} → ${dados.data.split('-').reverse().join('/')} `
         + `${dados.hora_inicio} ${novo.nome}`);
-      avisar('Mudança enviada ✓', 2);
       voltar();
     },
   }, { profissional_id: p.profissional_id, local: p.local, local_descricao: p.local_descricao || '',
@@ -2286,7 +2376,6 @@ function abrirCancelar(p, d) {
       const dados = dadosDoForm(form);
       if (!dados.motivo) return erro('Escreva o motivo do cancelamento.');
       enfileirar('escala_cancelar', { ...dados, id: p.id }, `Cancelamento: ${p.turno} ${d.data} · ${p.nome}`);
-      avisar('Cancelamento enviado ✓', 2);
       voltar();
     },
   });
@@ -3113,6 +3202,7 @@ function secaoMedicamentosRel({ relatorio = '', escolher = false } = {}) {
     mostrarUsuario(estado.usuario);
     mostrarTela(pedida);
   }
+  if (guardado && fila().length) await processarFila();   // primeiro o que ficou preso da última vez
   const r = await carregarHoje(!!guardado);
   if (!guardado) {
     if (!r) return mostrarLogin('Sem conexão com o servidor. Tente de novo.');
