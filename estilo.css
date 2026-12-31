@@ -501,3 +501,45 @@ dialog.gaveta {
 .corpo-evolucao .nota { display: block; }
 details .corpo-evolucao { margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--borda); }
 .corpo-igual { padding: 12px 14px; margin-bottom: 14px; border-color: var(--primaria); }
+
+/* ---------------------------------------------------------------- eventos de saúde (0.27.0, eventos.js) */
+.evento-cartao { display: grid; gap: 4px; width: 100%; padding: 14px 16px; text-align: left; font: inherit; color: var(--texto); cursor: pointer; overflow-wrap: anywhere; }
+.evento-cartao:hover, .evento-cartao:focus-visible { border-color: var(--primaria); }
+.evento-cartao strong { font-size: 1.1rem; }
+.evento-etiqueta {
+  justify-self: start; width: fit-content; max-width: 100%; padding: 4px 12px; border: 1px solid var(--borda); border-radius: 999px;
+  background: var(--fundo); color: var(--texto); font: inherit; font-size: 0.9rem; font-weight: 600; text-align: left; overflow-wrap: anywhere;
+}
+.evento-etiqueta.ok { color: var(--ok); border-color: currentColor; }
+button.evento-etiqueta { color: var(--primaria); cursor: pointer; min-height: 36px; }
+@media (prefers-color-scheme: dark) { .evento-etiqueta.ok { color: #7cc981; } }
+.evento-pagina { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.evento-pagina h3 { margin: 14px 0 0; font-size: 1.1rem; }
+.evento-pagina > .btn-link, .evento-pagina .form-topo .btn-link { justify-self: start; padding-left: 0; }
+.evento-acoes { display: grid; gap: 8px; margin-top: 6px; }
+.evento-acoes .btn-grande { min-height: 48px; margin: 0; font-size: 1.05rem; }
+.evento-fases { display: grid; gap: 4px; }
+.evento-fases > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 10px 14px; border: 1px solid var(--borda); border-radius: var(--raio); background: var(--cartao); }
+.evento-fases > .atual { border: 2px solid var(--primaria); }
+.evento-dia { display: grid; grid-template-columns: 3.2rem minmax(0, 1fr); gap: 10px; }
+.evento-dia > strong { font-size: 0.92rem; padding-top: 2px; }
+.evento-dia > strong .nota { display: block; font-size: 0.8rem; font-weight: 400; }
+.evento-dia > div { display: grid; gap: 8px; padding: 0 0 16px 14px; border-left: 3px solid var(--borda); }
+.evento-dia p { margin: 0; }
+.evento-marco .nota, .evento-item .nota, .evento-marca .nota { display: block; }
+.evento-marco.fase { padding-left: 10px; margin-left: -17px; border-left: 3px solid var(--erro); }
+.evento-pausa { margin: 0 0 12px calc(3.2rem + 10px); padding-left: 14px; border-left: 3px dotted var(--borda); }
+.evento-pausa[open] { margin-left: 0; padding-left: 0; border-left: 0; }
+.evento-pausa summary, .evento-parte summary { cursor: pointer; color: var(--primaria); font-size: 0.95rem; padding: 6px 0; }
+.evento-parte { border-top: 1px solid var(--borda); padding-top: 6px; }
+.evento-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--borda); }
+.evento-item .btn-link { flex: none; }
+.evento-lista { display: grid; gap: 8px; margin: 0 0 14px; }
+.formulario .evento-marca { display: flex; align-items: flex-start; gap: 12px; margin: 0; padding: 12px; border: 1px solid var(--borda); border-radius: var(--raio); font-weight: 400; cursor: pointer; overflow-wrap: anywhere; }
+.formulario .evento-marca input { flex: none; width: 22px; height: 22px; margin: 1px 0 0; accent-color: var(--primaria); }
+.formulario .evento-marca:has(:checked) { border-color: var(--primaria); box-shadow: inset 0 0 0 1px var(--primaria); }
+.evento-comeco { display: grid; gap: 2px; margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--borda); border-radius: var(--raio); background: var(--fundo); }
+.evento-comeco .campo { margin: 0; }
+.corpo-remedio { display: grid; gap: 2px; padding: 10px 12px; border-radius: 8px; background: var(--fundo); }
+.corpo-ligar { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.corpo-ligar .btn-link { padding-left: 0; }

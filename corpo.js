@@ -117,6 +117,7 @@ function cartaoCorpo(e) {
     ultima ? el('ul', { class: 'corpo-evolucao' }, linha(ultima)) : null,
     e.evolucao.length > 1 ? el('details', {}, el('summary', {}, `Ver as ${e.evolucao.length} anotações`),
       el('ul', { class: 'corpo-evolucao' }, e.evolucao.slice(1).map(linha))) : null,
+    ligacoesNoCorpo(e),   // 0.27.0, eventos.js: remédio que trata e evento de que faz parte
     caminho ? el('p', { class: 'etiqueta-envio sem-margem' }, '⬆ mudança a caminho') : null,
     estado.pode_registrar && !caminho ? el('div', { class: 'cad-acoes' },
       e.aberto ? el('button', { class: 'btn-link', type: 'button', onclick: () => abrirEvolucaoCorpo(e) }, '✏️ Como está agora?') : null,

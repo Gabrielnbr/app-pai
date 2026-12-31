@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.26.0';
+const VERSAO = '0.27.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -156,6 +156,18 @@ const ACOES_ = {
   corpo_evoluir: function (u, d) { return corpoEvoluir_(u, d); },
   corpo_apagar: function (u, d) { return corpoApagar_(u, d); },
   corpo_reabrir: function (u, d) { return corpoReabrir_(u, d); },
+  // eventos de saúde (0.27.0): no arquivo Eventos.gs
+  eventos: function (u, d) { return eventos_(u, d); },
+  evento_abrir: function (u, d) { return eventoAbrir_(u, d); },
+  evento_ligar: function (u, d) { return eventoLigar_(u, d); },
+  evento_desligar: function (u, d) { return eventoDesligar_(u, d); },
+  evento_editar: function (u, d) { return eventoEditar_(u, d); },
+  evento_piora: function (u, d) { return eventoPiora_(u, d); },
+  evento_desfazer_fase: function (u, d) { return eventoDesfazerFase_(u, d); },
+  evento_encerrar: function (u, d) { return eventoEncerrar_(u, d); },
+  evento_reabrir: function (u, d) { return eventoReabrir_(u, d); },
+  evento_apagar: function (u, d) { return eventoApagar_(u, d); },
+  corpo_remedio: function (u, d) { return corpoRemedio_(u, d); },
 };
 
 /** Ações que gravam: rodam uma de cada vez (trava) e no máximo uma vez por `uid`. */
@@ -164,7 +176,9 @@ const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais
   'corrigir', 'apagar', 'escala_novo', 'escala_trocar', 'escala_cancelar',
   'escala_alterar', 'cadastro_salvar', 'cadastro_ativo',
   'cuidado_salvar', 'cuidado_ativo', 'estoque_lancar',
-  'corpo_registrar', 'corpo_evoluir', 'corpo_apagar', 'corpo_reabrir'];
+  'corpo_registrar', 'corpo_evoluir', 'corpo_apagar', 'corpo_reabrir', 'corpo_remedio',
+  'evento_abrir', 'evento_ligar', 'evento_desligar', 'evento_editar', 'evento_piora', 'evento_desfazer_fase', 'evento_encerrar',
+  'evento_reabrir', 'evento_apagar'];
 
 /**
  * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
@@ -1023,6 +1037,7 @@ function apagar_(u, dados) {
     (ehDose || dados.registro === 'baixa' ? remedioDoLog_(l.medicamento_id) + '; ' : '') + copia);
   t.aba.deleteRow(l._linha);
   esquecerAba_(nomeAba);
+  if (dados.registro === 'sinais' && typeof tirarLigacoesDe_ === 'function') tirarLigacoesDe_('sinais', l.id);   // 0.27.0
   if (ehDose) estoqueDaDose_(u, Object.assign({}, l, { status: 'Apagado' }), 'dose apagada');
   if (dados.registro === 'baixa') estoqueDaBaixa_(u, Object.assign({}, l, { apagada: true }), 'baixa apagada');
   return ehDose ? { ok: true, recarregar: true }
@@ -1974,6 +1989,8 @@ function cadastroSalvar_(u, dados) {
     });
     logCadastro_(u.usuario, nome, id, 'Nova versão', 'Substitui ' + antigo.id + ' · ' + mudancas);
     logCadastro_(u.usuario, nome, antigo.id, 'Desativado', 'Substituída por ' + id);
+    // 0.27.0 (Eventos.gs): o evento e o registro do corpo que ela trata acompanham a versão nova
+    if (nome === 'prescricao' && typeof ligacoesDaPrescricaoNova_ === 'function') ligacoesDaPrescricaoNova_(u, antigo.id, id);
     return Object.assign(cadastros_(u), { id: id, nova_versao: true,
       mensagem: 'Nova versão ' + id + ' criada; ' + antigo.id + ' foi desativada (fica no histórico).' });
   }
@@ -2398,7 +2415,7 @@ function logCadastro_(quem, tabela, registroId, acao, detalhe) {
  * estado; o log guarda o caminho. Falha no log não desfaz o registro.
  */
 const NOME_DO_REGISTRO_ = { dose: 'Dose', sinais: 'Sinais vitais', hidrico: 'Hídrico', evacuacao: 'Evacuação',
-  baixa: 'Baixa de medicação', corpo: 'Corpo' };
+  baixa: 'Baixa de medicação', corpo: 'Corpo', evento: 'Evento' };
 
 function logRegistro_(u, responsavel, tipo, registroId, acao, detalhe) {
   try {
