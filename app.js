@@ -96,6 +96,12 @@ function enfileirar(acao, dados, descricao) {
   return item;
 }
 
+/** Telas que releem quando um envio chega à planilha: [buscar, redesenhar]. Outros arquivos acrescentam as suas. */
+const RELER = {
+  'tela-historico': [() => carregarHistorico(), () => desenharHistorico()],
+  'tela-escala': [() => carregarEscala(), () => desenharEscala()],
+  'tela-relatorios': [() => carregarRelatorio(), () => {}],
+};
 let processando = false;
 let reenvio = null;
 
@@ -139,8 +145,7 @@ async function processarFila() {
   if (recarregar) carregarHoje(true);
   else if (ultimaTela) receberHoje(ultimaTela);
   // Histórico e Escala abertos: relê depois que algo chegou à planilha; senão só redesenha (contagem de pendentes).
-  const reler = { 'tela-historico': [carregarHistorico, desenharHistorico], 'tela-escala': [carregarEscala, desenharEscala],
-    'tela-relatorios': [carregarRelatorio, () => {}] }[telaAtual];
+  const reler = RELER[telaAtual];
   if (reler && (chegou || recarregar)) reler[0]();
   else if (reler && !$(telaAtual).querySelector('form')) reler[1]();
 }
@@ -1106,8 +1111,8 @@ const medEstoque = (id) => ((estado && estado.medicamentos_estoque) || []).find(
 function menuDeBotoes(tela, titulo, chaves, nota) {
   preencher($(tela), 
     el('h2', { class: 'titulo-secao' }, titulo),
-    el('div', { class: 'grade-botoes' }, chaves.map((k) => el('button', { class: 'botao-tela', type: 'button',
-      onclick: () => { preencher($(tela), formulario(FORMULARIOS[k], () => DESENHAR[tela]())); window.scrollTo(0, 0); } },
+    el('div', { class: 'grade-botoes' }, chaves.filter((k) => FORMULARIOS[k]).map((k) => el('button', { class: 'botao-tela', type: 'button',
+      onclick: () => { if (FORMULARIOS[k].abrir) return FORMULARIOS[k].abrir(); preencher($(tela), formulario(FORMULARIOS[k], () => DESENHAR[tela]())); window.scrollTo(0, 0); } },
     el('span', { class: 'icone' }, FORMULARIOS[k].icone), FORMULARIOS[k].titulo))),
     nota ? el('p', { class: 'nota' }, nota) : null,
   );
@@ -1115,7 +1120,7 @@ function menuDeBotoes(tela, titulo, chaves, nota) {
 
 function desenharRegistrar() {
   if (!estado) return;
-  menuDeBotoes('tela-registrar', 'Registrar', ['sinais', 'entrada', 'saida', 'evacuacao', 'baixa'],
+  menuDeBotoes('tela-registrar', 'Registrar', ['sinais', 'entrada', 'saida', 'evacuacao', 'corpo', 'baixa'],   // corpo: vem do corpo.js
     estado.pode_registrar ? null : 'Seu perfil só pode ver.');
 }
 
@@ -1185,6 +1190,10 @@ const listaSimples = (titulo, singular, icone, nota) => ({
   titulo, singular, icone, nota, feminino: true, auxiliar: true, cartao: (l) => l.nome,
   campos: [{ nome: 'nome', rotulo: 'Nome', ordenar: true }],
 });
+
+/** Filtros fixos do registro do corpo: os mesmos do servidor (CORPO_REGIOES e CORPO_TIPOS). */
+const REGIOES_CORPO = ['Cabeça e rosto', 'Pescoço', 'Peito e barriga', 'Costas', 'Quadril e íntimas', 'Braço e mão', 'Perna e pé', 'Corpo todo'];
+const TIPOS_CORPO = ['Pele', 'Ferida ou batida', 'Inchaço ou caroço', 'Saiu algo', 'Dor ou sensação', 'Movimento e força', 'Funcionamento', 'Estado geral'];
 
 const CAD_UI = {
   medicamento: {
@@ -1315,6 +1324,30 @@ const CAD_UI = {
         opcoes: ['Evacuação', 'Hídrico', 'Sinais vitais'], ajuda: 'Vazio = só aparece no bloco “Medicamentos por função”.' },
     ],
   },
+  corpo_parte: {
+    titulo: 'Partes do corpo', singular: 'parte do corpo', feminino: true, icone: '🦶', auxiliar: true,
+    nota: 'Nome em uso por um problema do corpo não muda: cadastre o novo e desative o antigo.',
+    cartao: (l) => l.nome,
+    campos: [
+      { nome: 'nome', rotulo: 'Nome', exemplo: 'Ex.: Umbigo', ordenar: true },
+      { nome: 'regiao', rotulo: 'Região', tipo: 'lista', filtro: true, ordenar: true, opcoes: REGIOES_CORPO },
+      { nome: 'lado', rotulo: 'Tem lado direito e esquerdo', tipo: 'botoes', opcoes: ['Sim', 'Não'] },
+    ],
+  },
+  corpo_problema: {
+    titulo: 'Problemas do corpo', singular: 'problema do corpo', icone: '🔎', auxiliar: true,
+    nota: 'Desativar tira da lista; os registros antigos ficam como estão.',
+    cartao: (l) => l.nome,
+    campos: [
+      { nome: 'nome', rotulo: 'Nome', exemplo: 'Ex.: Brotoeja', ordenar: true },
+      { nome: 'nome_tecnico', rotulo: 'Nome técnico', exemplo: 'Ex.: Miliária', ajuda: 'Opcional. Aparece embaixo do nome e também é achado na busca.' },
+      { nome: 'tipo', rotulo: 'Tipo', tipo: 'lista', filtro: true, ordenar: true, opcoes: TIPOS_CORPO },
+      { nome: 'onde', rotulo: 'Onde pode aparecer', tipo: 'multi', multi: true, filtro: true,
+        opcoes: (l) => [...new Set([...REGIOES_CORPO, ...nomesLista(['corpo_parte']), ...String(l.onde || '').split(', ').filter(Boolean)])],
+        ajuda: 'Regiões ou partes. Nada marcado = qualquer lugar.' },
+      { nome: 'alerta', rotulo: 'Pode ser urgência', tipo: 'botoes', opcoes: ['Sim', 'Não'], ajuda: 'Sim = o app lembra do SAMU 192 antes de registrar.' },
+    ],
+  },
   tipo_hidrico: {
     titulo: 'Tipos de hídrico', singular: 'tipo de hídrico', icone: '🥤', auxiliar: true,
     nota: 'O que aparece em "O que entrou" (Entrada hídrica) e "O que saiu" (Saída hídrica). '
@@ -1350,6 +1383,8 @@ const SOBRE_CAD = {
   cor_fezes: ['Cor das fezes.', 'Registrar → Evacuação (campo Cor).', ''],
   funcao_medicamento: ['Para que o remédio serve: pressão arterial, intestino, dor…',
     'Medicamentos (campo Função) e Relatório (medicamentos ligados).', ''],
+  corpo_parte: ['As partes de cada região do corpo: olho, virilha, calcanhar…', 'Corpo (campo Onde).', ''],
+  corpo_problema: ['O que pode acontecer no corpo: tosse, brotoeja, inchaço…', 'Corpo (campo O que é), só nos lugares marcados.', 'Partes do corpo.'],
 };
 
 /** Texto que a pessoa vê de um campo (nome no lugar do id). */
@@ -1614,9 +1649,9 @@ async function carregarHistorico() {
   if (meu === pedidoHist && telaAtual === 'tela-historico' && !$('tela-historico').querySelector('form')) desenharHistorico();
 }
 
-const FILTROS_HIST = { Tudo: null, Doses: 'dose', Sinais: 'sinais', 'Hídrico': 'hidrico', 'Evacuação': 'evacuacao', Baixas: 'baixa' };
-/** Todos os itens do dia (baixas: 0.25.0; o histórico guardado de antes não as tem). */
-const itensDoDia = (d) => [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao, ...(d.baixas || [])];
+const FILTROS_HIST = { Tudo: null, Doses: 'dose', Sinais: 'sinais', 'Hídrico': 'hidrico', 'Evacuação': 'evacuacao', Corpo: 'corpo', Baixas: 'baixa' };
+/** Todos os itens do dia (baixas: 0.25.0, corpo: 0.26.0; o histórico guardado de antes não as tem). */
+const itensDoDia = (d) => [...d.doses, ...d.sinais, ...d.hidrico, ...d.evacuacao, ...(d.baixas || []), ...(d.corpo || [])];
 
 function rotuloDia(d) {
   const [dd, mm, aaaa] = d.data.split('/');
@@ -1637,7 +1672,7 @@ if (historico && historico.r.escolhido) {   // volta no último período escolhi
 const ORDENS_HIST = { ocorreu: 'Quando ocorreu', lancado: 'Quando foi lançado', responsavel: 'Responsável' };
 const SITUACOES_HIST = ['Administrado', 'Recusado', 'Não administrado', 'Sem registro'];
 const BUSCA_TIPO = { dose: 'dose medicamento', sinais: 'sinais vitais', hidrico: 'hídrico', evacuacao: 'evacuação bristol fezes gases massagem',
-  baixa: 'baixa medicamento estoque' };
+  baixa: 'baixa medicamento estoque', corpo: 'corpo' };
 const situacaoHist = (i) => (i.registro !== 'dose' ? '' : i.status === 'Pendente' ? 'Sem registro' : i.status);
 const dataCurta = (i) => `${i.data_hora.slice(8, 10)}/${i.data_hora.slice(5, 7)}`;
 /** "09/12/2026 13:40" → "202612091340" (para ordenar); vazio fica no fim. */
@@ -1727,7 +1762,7 @@ function desenharListaHist() {
   const palavras = semAcento(hist.busca).split(/\s+/).filter(Boolean);
   const passa = (i) => (!tipo || i.registro === tipo)
     && FILTROS_CAMPOS_HIST.every(([k, , valorDe]) => !hist.filtros[k] || valorDe(i) === hist.filtros[k])
-    && (!palavras.length || palavras.every((p) => semAcento([BUSCA_TIPO[i.registro], i.remedio, i.dose, i.status, i.responsavel, i.observacao,
+    && (!palavras.length || palavras.every((p) => semAcento([BUSCA_TIPO[i.registro], i.problema, i.lugar, i.estado, i.remedio, i.dose, i.status, i.responsavel, i.observacao,
       i.registrado_por, i.valores ? Object.values(i.valores).join(' ') : ''].join(' ')).includes(p)));
   const sentido = hist.desc ? -1 : 1;
   const todos = r.dias.flatMap(itensDoDia);
@@ -1813,6 +1848,10 @@ function linhaHist(i, comData = false) {
     icone = '💊';
     titulo = `${i.remedio} · ${i.dose}`;
     detalhe = 'baixa de medicação';
+  } else if (i.registro === 'corpo') {
+    icone = '🧍';
+    titulo = `${i.problema} · ${i.lugar}`;
+    detalhe = [i.estado, ...Object.entries(i.valores).map(([k, v]) => (k === 'tamanho_cm' ? `${String(v).replace('.', ',')} cm` : v))].join(' · ');
   } else if (i.registro === 'hidrico') {
     icone = '💧';
     titulo = `${i.valores.sentido}: ${i.valores.volume_ml} ml · ${i.valores.tipo}`;

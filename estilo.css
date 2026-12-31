@@ -261,6 +261,7 @@ select, textarea {
 
 .formulario .form-topo { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .formulario .form-topo h2 { margin: 0; }
+.formulario .form-topo .btn-link { flex: none; white-space: nowrap; }
 .grade { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
 .campo { grid-column: 1 / -1; border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .campo.meia { grid-column: auto; }
@@ -481,3 +482,22 @@ dialog.gaveta {
 .cartao-grafico .rolagem { overflow-x: auto; }
 .tabela-med td:last-child { white-space: nowrap; }
 @media (max-width: 480px) { .tabela-med { font-size: 0.82rem; } .tabela-med th, .tabela-med td { padding: 6px 4px; } }
+
+/* ---------------------------------------------------------------- registro do corpo (0.26.0, corpo.js) */
+.corpo-opcoes { display: grid; gap: 8px; margin-bottom: 12px; }
+.corpo-opcoes.duas { grid-template-columns: repeat(auto-fill, minmax(min(100%, 140px), 1fr)); }
+.corpo-opcao {
+  display: grid; align-content: center; gap: 2px; min-height: 56px; padding: 10px 12px; text-align: left; font: inherit;
+  color: var(--texto); background: var(--fundo); border: 1px solid var(--borda); border-radius: var(--raio); cursor: pointer; overflow-wrap: anywhere;
+}
+.corpo-opcao:hover, .corpo-opcao:focus-visible { border-color: var(--primaria); }
+.corpo-opcao .nota { font-size: 0.82rem; }
+.formulario .chips .chip { font: inherit; font-size: 0.9rem; cursor: pointer; text-align: left; }
+.formulario h3 { margin: 12px 0 8px; font-size: 1.05rem; }
+.corpo-cartao { display: grid; gap: 6px; padding: 14px 16px; overflow-wrap: anywhere; }
+.corpo-cartao.pior { border-color: var(--erro); }
+.corpo-cartao summary { cursor: pointer; color: var(--primaria); font-size: 0.95rem; }
+.corpo-evolucao { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 0.95rem; }
+.corpo-evolucao .nota { display: block; }
+details .corpo-evolucao { margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--borda); }
+.corpo-igual { padding: 12px 14px; margin-bottom: 14px; border-color: var(--primaria); }

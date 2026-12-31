@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.25.0';
+const VERSAO = '0.26.0';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -47,10 +47,32 @@ const DESTAQUES_SINAIS = {      // T5: valores que aparecem em destaque no hist�
 // A aba administracao é sempre lida da planilha.
 const ABAS_EM_CACHE = ['acesso', 'paciente', 'equipe', 'medicamento', 'prescricao', 'prescricao_horario', 'escala',
   'especialidade', 'agenda_recorrente', 'unidade_concentracao', 'unidade_apresentacao', 'forma_farmaceutica',
-  'via_administracao', 'tipo_hidrico', 'local_evacuacao', 'cor_fezes', 'funcao_medicamento'];
+  'via_administracao', 'tipo_hidrico', 'local_evacuacao', 'cor_fezes', 'funcao_medicamento', 'corpo_parte', 'corpo_problema'];
 const CACHE_MIN = 30;
 let MEMO_ = {};       // tabelas já lidas nesta execução
 let PLANILHA_ = null;
+
+// ---------------------------------------------------------------- Corpo (0.26.0): filtros fixos
+//
+// O registro do corpo (Corpo.gs) serve para qualquer lugar e qualquer problema. Só estes dois níveis são fixos, porque
+// são os filtros; as partes e os problemas são listas de Cadastros → Auxiliares (sementes em SEMENTES_).
+
+const CORPO_REGIOES = ['Cabeça e rosto', 'Pescoço', 'Peito e barriga', 'Costas', 'Quadril e íntimas', 'Braço e mão', 'Perna e pé',
+  'Corpo todo'];
+/** Tipo do acontecimento: o que ele é, não a doença. `detalhes`: o que o formulário pergunta (CORPO_DETALHES, no Corpo.gs). */
+const CORPO_TIPOS = {
+  'Pele': { icone: '🔴', ajuda: 'Mancha, vermelhidão, bolinhas, coceira', detalhes: ['cor', 'tamanho_cm', 'junto'],
+    cores: ['Rosada', 'Vermelha', 'Roxa', 'Escura', 'Amarelada', 'Esbranquiçada'] },
+  'Ferida ou batida': { icone: '🩹', ajuda: 'Corte, escara, roxo, queimadura', detalhes: ['cor', 'tamanho_cm', 'junto'],
+    cores: ['Rosada', 'Vermelha', 'Roxa', 'Escura', 'Amarelada', 'Esbranquiçada'] },
+  'Inchaço ou caroço': { icone: '🎈', ajuda: 'Inchou, apareceu um volume', detalhes: ['tamanho_cm', 'intensidade', 'junto'] },
+  'Saiu algo': { icone: '💦', ajuda: 'Secreção, catarro, sangue, pus, suor', detalhes: ['cor', 'aspecto', 'quantidade'],
+    cores: ['Transparente', 'Esbranquiçada', 'Amarelada', 'Esverdeada', 'Rosada ou com sangue', 'Marrom'] },
+  'Dor ou sensação': { icone: '⚡', ajuda: 'Dor, queimação, dormência, tontura', detalhes: ['intensidade'] },
+  'Movimento e força': { icone: '🦵', ajuda: 'Tremor, fraqueza, rigidez, queda', detalhes: ['intensidade'] },
+  'Funcionamento': { icone: '🫁', ajuda: 'Tosse, engasgo, falta de ar, enxergar, ouvir', detalhes: ['intensidade'] },
+  'Estado geral': { icone: '🙂', ajuda: 'Sono, confusão, agitação, apetite', detalhes: ['intensidade'] },
+};
 
 // ---------------------------------------------------------------- entrada HTTP
 
@@ -128,6 +150,12 @@ const ACOES_ = {
   cuidados: function (u, d) { return cuidados_(u, d); },
   cuidado_salvar: function (u, d) { return cuidadoSalvar_(u, d); },
   cuidado_ativo: function (u, d) { return cuidadoAtivo_(u, d); },
+  // registro do corpo (0.26.0): no arquivo Corpo.gs
+  corpo: function (u, d) { return corpo_(u, d); },
+  corpo_registrar: function (u, d) { return corpoRegistrar_(u, d); },
+  corpo_evoluir: function (u, d) { return corpoEvoluir_(u, d); },
+  corpo_apagar: function (u, d) { return corpoApagar_(u, d); },
+  corpo_reabrir: function (u, d) { return corpoReabrir_(u, d); },
 };
 
 /** Ações que gravam: rodam uma de cada vez (trava) e no máximo uma vez por `uid`. */
@@ -135,7 +163,8 @@ const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais
   'registrar_baixa',
   'corrigir', 'apagar', 'escala_novo', 'escala_trocar', 'escala_cancelar',
   'escala_alterar', 'cadastro_salvar', 'cadastro_ativo',
-  'cuidado_salvar', 'cuidado_ativo', 'estoque_lancar'];
+  'cuidado_salvar', 'cuidado_ativo', 'estoque_lancar',
+  'corpo_registrar', 'corpo_evoluir', 'corpo_apagar', 'corpo_reabrir'];
 
 /**
  * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
@@ -714,7 +743,7 @@ function historico_(u, dados) {
     if (chave < desde || chave > ate) return null;
     if (!dias[chave]) {
       dias[chave] = { chave: chave, data: Utilities.formatDate(quando, tz, 'dd/MM/yyyy'),
-        doses: [], sinais: [], hidrico: [], evacuacao: [], baixas: [], entrada_ml: 0, saida_ml: 0, saldo_ml: 0 };
+        doses: [], sinais: [], hidrico: [], evacuacao: [], baixas: [], corpo: [], entrada_ml: 0, saida_ml: 0, saldo_ml: 0 };
     }
     return dias[chave];
   };
@@ -806,10 +835,13 @@ function historico_(u, dados) {
     dia.baixas.push(x);
   });
 
+  // Corpo (0.26.0, Corpo.gs): só mostra; as atualizações são feitas na tela Corpo
+  if (typeof corpoNoHistorico_ === 'function') corpoNoHistorico_(paciente.id, tz, noDia, item);
+
   const porHora = function (a, b) { return a.ordem - b.ordem; };
   resposta.dias = Object.keys(dias).sort().reverse().map(function (k) {
     const d = dias[k];
-    ['doses', 'sinais', 'hidrico', 'evacuacao', 'baixas'].forEach(function (lista) { d[lista].sort(porHora); });
+    ['doses', 'sinais', 'hidrico', 'evacuacao', 'baixas', 'corpo'].forEach(function (lista) { d[lista].sort(porHora); });
     d.saldo_ml = d.entrada_ml - d.saida_ml;
     return d;
   });
@@ -1616,6 +1648,11 @@ const CADASTROS_ = {
   // função do medicamento (0.23.0): para que serve (pressão, intestino…) e a que relatório se liga
   funcao_medicamento: { prefixo: 'FME', unico: 'nome', porNome: true,
     campos: { nome: 'texto!', relatorio: 'lista:relatorio_funcao' } },
+  // registro do corpo (0.26.0): partes e problemas. `onde` = em que regiões ou partes o problema aparece (vazio = todas)
+  corpo_parte: { prefixo: 'CPA', unico: 'nome', porNome: true,
+    campos: { regiao: 'lista:regiao_corpo!', nome: 'texto!', lado: 'lista:sim_nao' } },
+  corpo_problema: { prefixo: 'CPR', unico: 'nome', unicoCom: 'tipo', porNome: true,
+    campos: { tipo: 'lista:tipo_corpo!', nome: 'texto!', nome_tecnico: 'texto', onde: 'lugares', alerta: 'lista:sim_nao' } },
   equipe: { prefixo: 'EQP', unico: 'nome',
     campos: { nome: 'texto!', funcao: 'lista:funcao!', especialidade_id: 'id:especialidade', email: 'email' } },
   medicamento: { prefixo: 'MED', campos: { nome: 'texto!', principio_ativo: 'texto', concentracao_valor: 'numero',
@@ -1641,6 +1678,9 @@ const LISTAS_CAD_ = {
   frequencia: Object.keys(SEMANAS_DA_FREQUENCIA),
   local: LOCAIS,
   relatorio_funcao: ['Evacuação', 'Hídrico', 'Sinais vitais'],
+  regiao_corpo: CORPO_REGIOES,
+  tipo_corpo: Object.keys(CORPO_TIPOS),
+  sim_nao: ['Sim', 'Não'],
 };
 
 const ROTULOS_CAD_ = {
@@ -1651,6 +1691,7 @@ const ROTULOS_CAD_ = {
   posologia: 'Orientação', horarios: 'Horários', data_inicio: 'Início', data_fim: 'Fim', profissional_id: 'Profissional',
   dia_semana: 'Dias da semana', frequencia: 'Repetir', sentido: 'Entrada ou saída', local: 'Local', hora_inicio: 'Início', hora_fim: 'Fim',
   relatorio: 'Relatório ligado', estoque_unidade: 'Estoque contado em', estoque_minimo: 'Estoque mínimo',
+  regiao: 'Região', lado: 'Tem lado direito e esquerdo', nome_tecnico: 'Nome técnico', onde: 'Onde pode aparecer', alerta: 'Pode ser urgência',
 };
 
 /** Quem usa quem: não deixa desativar o que ainda é usado por um cadastro ativo. */
@@ -1668,6 +1709,7 @@ const DEPENDENTES_ = {
   funcao_medicamento: [['medicamento', 'funcao', 'medicamento(s) ativo(s)', 'nomes']],   // vários nomes na célula
   forma_farmaceutica: [['medicamento', 'forma', 'medicamento(s) ativo(s)', 'nome']],
   via_administracao: [['prescricao', 'via', 'prescrição(ões) ativa(s)', 'nome']],
+  corpo_parte: [['corpo_problema', 'onde', 'problema(s) do corpo ativo(s)', 'nomes']],
 };
 
 /** Algum cadastro ativo ainda usa esta linha? Devolve a mensagem, ou '' se ninguém usa. */
@@ -1765,6 +1807,13 @@ function lerCampoCad_(tipo, bruto) {
     if (fora) return { erro: '"' + fora + '" não está na lista (cadastre em Cadastros)' };
     return { valor: ativos.filter(function (n) { return marcados.indexOf(n) >= 0; }).join(', ') };
   }
+  if (tipo === 'lugares') {   // regiões e partes do corpo, na ordem das listas: "Pescoço, Nariz"
+    const lugares = CORPO_REGIOES.concat(nomesAtivos_('corpo_parte'));
+    const marcados = listaNomes_(s);
+    const fora = marcados.filter(function (n) { return lugares.indexOf(n) < 0; })[0];
+    if (fora) return { erro: '"' + fora + '" não está na lista (cadastre em Partes do corpo)' };
+    return { valor: lugares.filter(function (n) { return marcados.indexOf(n) >= 0; }).join(', ') };
+  }
   if (tipo.indexOf('nome:') === 0) {
     const existe = tipo.slice(5).split('|').some(function (aba) {
       return tabela_(aba).linhas.some(function (l) { return ativo_(l.ativo) && l.nome === s; });
@@ -1786,7 +1835,7 @@ function conferirCadastro_(nome, campos, antigo) {
     const tipo = def.campos[k].replace('!', '');
     const obrigatorio = /!$/.test(def.campos[k]);
     // referência a item que ficou inativo depois: mantida se não mudou
-    const ref = tipo.indexOf('id:') === 0 || tipo.indexOf('nome:') === 0 || tipo.indexOf('nomes:') === 0;
+    const ref = tipo.indexOf('id:') === 0 || tipo.indexOf('nome:') === 0 || tipo.indexOf('nomes:') === 0 || tipo === 'lugares';
     const r = antigo && ref && String(campos[k] || '').trim() === antigo[k]
       ? { valor: antigo[k] } : lerCampoCad_(tipo, campos[k]);
     if (r.erro) return { erro: ROTULOS_CAD_[k] + ': ' + r.erro + '.' };
@@ -1803,6 +1852,8 @@ function conferirCadastro_(nome, campos, antigo) {
   if (nome === 'medicamento' && v.concentracao_valor && !v.concentracao_unidade) return { erro: 'Escolha a unidade de concentração.' };
   if (nome === 'medicamento' && v.estoque_minimo && !v.estoque_unidade) return { erro: 'Estoque mínimo: escolha antes em que o estoque é contado.' };
   if (nome === 'funcao_medicamento' && /,/.test(v.nome)) return { erro: 'Nome: sem vírgula (o medicamento guarda as funções separadas por vírgula).' };
+  if (nome === 'corpo_parte' && /,/.test(v.nome)) return { erro: 'Nome: sem vírgula (as listas de lugares são separadas por vírgula).' };
+  if (nome === 'corpo_parte' && CORPO_REGIOES.indexOf(v.nome) >= 0) return { erro: 'Nome: já é o nome de uma região.' };
   if (nome === 'prescricao') {
     if (v.tipo === 'Regular' && !v.horarios) return { erro: 'Prescrição regular: informe os horários (ex.: 08:00, 20:00).' };
     if (v.tipo === 'Esporádica') v.horarios = '';
@@ -1895,7 +1946,7 @@ function cadastroSalvar_(u, dados) {
   // o que mudou (comparando já no mesmo formato)
   const comoAntes = function (k) {
     const tipo = def.campos[k].replace('!', '');
-    if (/^(id|lista|nome|nomes):/.test(tipo)) return antigo[k] || '';
+    if (/^(id|lista|nome|nomes):|^lugares$/.test(tipo)) return antigo[k] || '';
     const r = lerCampoCad_(tipo, antigo[k]);
     return r.erro ? antigo[k] : r.valor;
   };
@@ -2086,6 +2137,8 @@ const ABAS_AUTOMATICAS_ = {
   local_evacuacao: ['id', 'nome', 'ativo'],
   cor_fezes: ['id', 'nome', 'ativo'],
   funcao_medicamento: ['id', 'nome', 'relatorio', 'ativo'],
+  corpo_parte: ['id', 'regiao', 'nome', 'lado', 'ativo'],
+  corpo_problema: ['id', 'tipo', 'nome', 'nome_tecnico', 'onde', 'alerta', 'ativo'],
   // estoque (0.23.0): cada entrada/saída; o saldo é a soma. quantidade com sinal (+ entra, − sai); saldo = depois dela
   estoque_movimento: ['id', 'medicamento_id', 'data_hora', 'tipo', 'quantidade', 'unidade', 'saldo', 'motivo',
     'administracao_id', 'usuario', 'registrado_em', 'baixa_id'],
@@ -2112,16 +2165,149 @@ const SEMENTES_ = {
     { nome: 'Pressão arterial', relatorio: 'Sinais vitais' }, { nome: 'Febre', relatorio: 'Sinais vitais' },
     { nome: 'Dor', relatorio: '' }, { nome: 'Intestino (laxante)', relatorio: 'Evacuação' },
     { nome: 'Gases', relatorio: 'Evacuação' }, { nome: 'Diurético', relatorio: 'Hídrico' }],
+  // corpo (0.26.0): 'nome*' = tem lado direito e esquerdo
+  corpo_parte: [
+    ['Cabeça e rosto', 'Couro cabeludo|Atrás da cabeça|Testa|Olho*|Orelha*|Nariz*|Bochecha*|Boca e lábios|Língua|Gengiva e dentes|Garganta|Queixo'],
+    ['Pescoço', 'Frente do pescoço|Nuca'],
+    ['Peito e barriga', 'Peito|Dobra abaixo da mama*|Barriga|Umbigo'],
+    ['Costas', 'Parte alta das costas|Lombar|Sacro (fim das costas)'],
+    ['Quadril e íntimas', 'Virilha*|Lateral do quadril*|Nádega*|Genitais|Região anal'],
+    ['Braço e mão', 'Ombro*|Axila*|Braço*|Cotovelo*|Antebraço*|Punho*|Mão*|Dedos da mão*'],
+    ['Perna e pé', 'Coxa*|Joelho*|Atrás do joelho*|Canela*|Panturrilha*|Tornozelo*|Calcanhar*|Pé*|Dedos do pé*'],
+  ].reduce(function (todas, r) {
+    return todas.concat(r[1].split('|').map(function (n) {
+      return { regiao: r[0], nome: n.replace('*', ''), lado: /\*$/.test(n) ? 'Sim' : 'Não' };
+    }));
+  }, []),
+  // 'nome|nome técnico|onde (vazio = qualquer lugar)|pode ser urgência'. Nome técnico: para aprender e para a busca
+  corpo_problema: [
+    ['Pele', [
+      'Vermelhidão|Eritema',
+      'Mancha|Mácula',
+      'Bolinhas|Pápulas',
+      'Brotoeja|Miliária',
+      'Bolha|Vesícula ou bolha',
+      'Bolinha com pus|Pústula',
+      'Coceira|Prurido',
+      'Pele seca ou descamando|Xerose ou descamação',
+      'Casquinha|Crosta',
+      'Assadura de dobra|Intertrigo|Axila, Dobra abaixo da mama, Barriga, Virilha, Nádega, Dedos do pé',
+      'Assadura por urina ou fezes|Dermatite associada à incontinência|Quadril e íntimas, Coxa',
+      'Pele amarelada|Icterícia',
+      'Pele ou lábios azulados|Cianose||Sim',
+      'Pele pálida|Palidez',
+      'Olho vermelho|Hiperemia ocular|Olho',
+      'Unha diferente|Alteração da unha|Dedos da mão, Dedos do pé',
+      'Queda de cabelo|Alopecia|Couro cabeludo',
+    ]],
+    ['Ferida ou batida', [
+      'Ferida por pressão (escara)|Lesão por pressão',
+      'Pele rasgada|Lesão por fricção',
+      'Corte|Laceração',
+      'Arranhão ou ralado|Escoriação',
+      'Roxo|Equimose ou hematoma',
+      'Queimadura|Queimadura',
+      'Rachadura|Fissura',
+      'Picada de inseto|Picada de inseto',
+      'Pele irritada por sonda, acesso ou curativo|Lesão por dispositivo ou adesivo',
+      'Ferida na boca|Úlcera oral (afta)|Boca e lábios, Língua, Gengiva e dentes, Garganta',
+      'Placas brancas na boca|Placas esbranquiçadas|Boca e lábios, Língua, Gengiva e dentes, Garganta',
+      'Dente quebrado ou mole|Fratura ou mobilidade dentária|Gengiva e dentes',
+    ]],
+    ['Inchaço ou caroço', [
+      'Inchaço|Edema',
+      'Caroço|Nódulo',
+      'Íngua|Linfonodo aumentado|Pescoço, Axila, Virilha',
+      'Barriga estufada|Distensão abdominal|Barriga',
+    ]],
+    ['Saiu algo', [
+      'Secreção|Secreção|Olho, Orelha, Nariz, Boca e lábios, Garganta, Umbigo, Genitais, Região anal',
+      'Catarro|Expectoração|Boca e lábios, Garganta, Peito',
+      'Sangramento|Hemorragia||Sim',
+      'Pus|Secreção purulenta',
+      'Líquido claro da pele|Exsudato seroso',
+      'Suor em excesso|Sudorese',
+      'Baba em excesso|Sialorreia|Boca e lábios',
+      'Lacrimejamento|Epífora|Olho',
+      'Cera em excesso|Cerume|Orelha',
+    ]],
+    ['Dor ou sensação', [
+      'Dor|Dor',
+      'Dor forte no peito|Dor torácica|Peito|Sim',
+      'Queimação|Ardor',
+      'Dormência|Hipoestesia',
+      'Formigamento|Parestesia',
+      'Sensível ao toque|Hipersensibilidade',
+      'Frio no local|Extremidade fria',
+      'Calor no local|Aumento da temperatura local',
+      'Azia|Pirose|Peito, Barriga',
+      'Enjoo|Náusea|Barriga, Corpo todo',
+      'Tontura|Tontura ou vertigem|Cabeça e rosto, Corpo todo',
+      'Zumbido|Acufeno|Orelha',
+      'Calafrio|Calafrio|Corpo todo',
+    ]],
+    ['Movimento e força', [
+      'Fraqueza|Fraqueza muscular',
+      'Fraqueza de repente em um lado|Déficit motor súbito|Cabeça e rosto, Braço e mão, Perna e pé, Corpo todo|Sim',
+      'Tremor|Tremor',
+      'Rigidez|Rigidez ou espasticidade',
+      'Cãibra ou espasmo|Espasmo muscular',
+      'Dificuldade de dobrar ou esticar|Limitação do movimento',
+      'Boca torta|Assimetria facial|Cabeça e rosto|Sim',
+      'Convulsão|Crise convulsiva|Corpo todo|Sim',
+      'Queda|Queda|Corpo todo|Sim',
+      'Dificuldade de andar|Alteração da marcha|Perna e pé, Corpo todo',
+    ]],
+    ['Funcionamento', [
+      'Tosse|Tosse|Garganta, Peito',
+      'Falta de ar|Dispneia|Peito, Corpo todo|Sim',
+      'Chiado ou ronco no peito|Sibilo ou ronco|Garganta, Peito',
+      'Nariz entupido|Congestão nasal|Nariz',
+      'Espirros|Espirros|Nariz',
+      'Engasgo|Engasgo|Boca e lábios, Garganta|Sim',
+      'Dificuldade de engolir|Disfagia|Boca e lábios, Garganta',
+      'Dificuldade de mastigar|Dificuldade de mastigação|Boca e lábios, Gengiva e dentes',
+      'Rouquidão|Disfonia|Garganta',
+      'Fala enrolada|Disartria|Boca e lábios, Língua, Corpo todo|Sim',
+      'Boca seca|Xerostomia|Boca e lábios, Língua',
+      'Mau hálito|Halitose|Boca e lábios',
+      'Enxerga pior|Baixa da visão|Olho',
+      'Ouve pior|Perda auditiva|Orelha',
+      'Coração acelerado|Palpitação|Peito',
+      'Soluço|Soluço|Garganta, Peito',
+      'Dificuldade de urinar|Dificuldade miccional|Genitais',
+    ]],
+    ['Estado geral', [
+      'Diferente do normal|Mudança do estado habitual|Corpo todo',
+      'Mais sonolento|Sonolência|Corpo todo',
+      'Difícil de acordar ou desmaio|Rebaixamento da consciência|Corpo todo|Sim',
+      'Confuso|Confusão mental|Corpo todo',
+      'Agitado ou irritado|Agitação|Corpo todo',
+      'Triste ou chorando|Humor deprimido|Corpo todo',
+      'Vê ou ouve o que não existe|Alucinação|Corpo todo',
+      'Cansado|Fadiga|Corpo todo',
+      'Mal-estar|Mal-estar|Corpo todo',
+      'Fala menos|Redução da comunicação|Corpo todo',
+      'Come menos|Redução do apetite|Corpo todo',
+      'Bebe menos|Redução da ingestão de líquidos|Corpo todo',
+      'Dorme mal|Insônia|Corpo todo',
+    ]],
+  ].reduce(function (todos, t) {
+    return todos.concat(t[1].map(function (linha) {
+      const c = linha.split('|');
+      return { tipo: t[0], nome: c[0], nome_tecnico: c[1], onde: c[2] || '', alerta: c[3] || 'Não' };
+    }));
+  }, []),
 };
 
 /** Cria as abas de listas que faltarem (confere a cada 6 h; a marca fica no cache). */
 function garantirListas_() {
   garantirMedicamentos_();
   const cache = CacheService.getScriptCache();
-  if (cache.get('estrutura_0.20')) return;
+  if (cache.get('estrutura_0.26')) return;
   Object.keys(SEMENTES_).forEach(function (nome) { abaAutomatica_(nome); });
   COLUNAS_NOVAS_.forEach(function (c) { garantirColuna_(c[0], c[1], c[2]); });
-  cache.put('estrutura_0.20', '1', 6 * 3600);
+  cache.put('estrutura_0.26', '1', 6 * 3600);
 }
 
 /** Colunas que entraram depois em abas que já existiam: [aba, coluna nova, coluna de onde vem o valor inicial (ou nada)]. */
@@ -2212,7 +2398,7 @@ function logCadastro_(quem, tabela, registroId, acao, detalhe) {
  * estado; o log guarda o caminho. Falha no log não desfaz o registro.
  */
 const NOME_DO_REGISTRO_ = { dose: 'Dose', sinais: 'Sinais vitais', hidrico: 'Hídrico', evacuacao: 'Evacuação',
-  baixa: 'Baixa de medicação' };
+  baixa: 'Baixa de medicação', corpo: 'Corpo' };
 
 function logRegistro_(u, responsavel, tipo, registroId, acao, detalhe) {
   try {
