@@ -316,7 +316,6 @@ async function apagarCorpo(e) {
     texto: `${e.problema} · ${lugarCorpo(e)}, com ${e.evolucao.length === 1 ? 'a anotação' : `as ${e.evolucao.length} anotações`}. Uma cópia completa fica na aba log_registros da planilha.`,
     sim: 'Apagar', nao: 'Cancelar', perigo: true }))) return;
   enfileirar('corpo_apagar', { evento_id: e.id }, `Apagar — Corpo: ${e.problema} · ${lugarCorpo(e)}`);
-  avisar('Exclusão enviada ✓', 2);
   desenharCorpo();
 }
 
@@ -324,7 +323,6 @@ async function reabrirCorpo(e) {
   if (!(await perguntar({ titulo: 'Reabrir este registro?', texto: 'Use quando foi encerrado por engano. Se o problema voltou, registre de novo: assim o app conta as vezes.',
     sim: 'Reabrir', nao: 'Cancelar' }))) return;
   enfileirar('corpo_reabrir', { evento_id: e.id }, `Reabrir — Corpo: ${e.problema} · ${lugarCorpo(e)}`);
-  avisar('Enviado ✓', 2);
   desenharCorpo();
 }
 

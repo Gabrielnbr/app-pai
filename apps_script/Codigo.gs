@@ -9,7 +9,7 @@
  * A resposta é sempre JSON: { ok: true, ... } ou { ok: false, erro, sair? }.
  */
 
-const VERSAO = '0.27.0';
+const VERSAO = '0.27.1';
 const ABA_ACESSO = 'acesso';
 const COLUNAS_ACESSO = ['usuario', 'nome', 'perfil', 'ativo', 'senha_hash', 'sal'];
 // email e data_nascimento: para refazer a senha sozinho; equipe_id: a pessoa da equipe (1:1). Criadas se faltarem.
@@ -100,7 +100,8 @@ function doPost(e) {
     return json_(executarUmaVez_(acao, usuario, pedido.dados || {}, pedido.sessao, pedido.acao));
   } catch (err) {
     console.error(err);
-    return json_({ ok: false, erro: 'Erro no servidor: ' + (err.message || err) });
+    // tente: falha passageira (planilha ocupada, por exemplo); o aparelho guarda o registro e manda de novo
+    return json_({ ok: false, tente: true, erro: 'Erro no servidor: ' + (err.message || err) });
   }
 }
 
@@ -123,6 +124,7 @@ const ACOES_ = {
     garantirListas_();
     return montarHoje_(u);
   },
+  lote: lote_,
   registrar_dose: registrarDose_,
   dose_esporadica: doseEsporadica_,
   registrar_sinais: registrarSinais_,
@@ -180,25 +182,103 @@ const ACOES_QUE_GRAVAM = ['registrar_dose', 'dose_esporadica', 'registrar_sinais
   'evento_abrir', 'evento_ligar', 'evento_desligar', 'evento_editar', 'evento_piora', 'evento_desfazer_fase', 'evento_encerrar',
   'evento_reabrir', 'evento_apagar'];
 
-/**
- * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado nas
- * últimas 6 h, não grava de novo e responde { ok: true, repetido: true }.
- */
+/** Ações que o aparelho pode mandar juntas, num pedido só (0.27.1). */
+const ACOES_DO_LOTE = ['registrar_dose', 'dose_esporadica', 'registrar_sinais', 'registrar_hidrico', 'registrar_evacuacao',
+  'registrar_baixa'];
+const LOTE_MAX = 8;
+const LOTE_TEMPO_MS = 20000;     // passou disso, o resto do lote volta para a fila do aparelho
+const ENVIO_ATRASO_DIAS = 7;     // até quantos dias vale a hora em que a pessoa salvou no aparelho
+
 function executarUmaVez_(acao, usuario, dados, sessao, nomeAcao) {
   if (ACOES_QUE_GRAVAM.indexOf(nomeAcao) < 0) return acao(usuario, dados, sessao);
-  const uid = typeof dados.uid === 'string' && /^[\w-]{8,64}$/.test(dados.uid) ? dados.uid : null;
-  const cache = CacheService.getScriptCache();
+  const r = comTrava_(function () { return gravarUmaVez_(acao, usuario, dados, sessao, nomeAcao); });
+  return r && r.ok && r.recarregar ? montarHoje_(usuario) : r;
+}
+
+/** Roda uma gravação de cada vez. O flush antes de soltar a trava garante que a próxima já veja estas linhas. */
+function comTrava_(gravar) {
   const trava = LockService.getScriptLock();
   trava.waitLock(20000);
-  let r;
   try {
-    if (uid && cache.get('uid_' + uid)) return { ok: true, repetido: true };
-    r = acao(usuario, dados, sessao);
-    if (uid && r && r.ok) cache.put('uid_' + uid, '1', 6 * 3600);
+    const r = gravar();
+    SpreadsheetApp.flush();
+    return r;
   } finally {
     trava.releaseLock();
   }
-  return r && r.ok && r.recarregar ? montarHoje_(usuario) : r;
+}
+
+/**
+ * Envio repetido (o aparelho reenvia quando a conexão cai antes da resposta): se o mesmo `uid` já foi gravado, não
+ * grava de novo e responde { ok: true, repetido: true }. O cache responde rápido por 6 h; depois disso, vale a aba
+ * envio_recebido (0.27.1), consultada só quando o aparelho diz que já tinha tentado (dados.reenvio).
+ */
+function gravarUmaVez_(acao, usuario, dados, sessao, nomeAcao) {
+  const uid = typeof dados.uid === 'string' && /^[\w-]{8,64}$/.test(dados.uid) ? dados.uid : null;
+  const cache = CacheService.getScriptCache();
+  if (uid && (cache.get('uid_' + uid) || (dados.reenvio && enviosGravados_()[uid]))) return { ok: true, repetido: true };
+  const r = acao(usuario, dados, sessao);
+  if (uid && r && r.ok) cache.put('uid_' + uid, '1', 6 * 3600);
+  if (uid && r && (r.ok || dados.criado)) anotarEnvio_(usuario, uid, dados, nomeAcao, r);
+  return r;
+}
+
+/** Registros que estavam na fila do aparelho, juntos: { itens: [{ acao, dados }] } → { resultados: [um por item], tela }. */
+function lote_(u, dados, sessao) {
+  const itens = Array.isArray(dados.itens) ? dados.itens.slice(0, LOTE_MAX) : [];
+  const inicio = Date.now();
+  const resultados = comTrava_(function () {
+    return itens.map(function (i) {
+      if (Date.now() - inicio > LOTE_TEMPO_MS) return { ok: false, adiado: true };
+      if (!i || ACOES_DO_LOTE.indexOf(i.acao) < 0) return { ok: false, erro: 'Ação desconhecida.' };
+      try {
+        return gravarUmaVez_(ACOES_[i.acao], u, i.dados || {}, sessao, i.acao);
+      } catch (err) {     // a falha de um não derruba os outros
+        console.error(err);
+        MEMO_ = {};
+        return { ok: false, tente: true, erro: 'Erro no servidor: ' + (err.message || err) };
+      }
+    });
+  });
+  const mudouHoje = resultados.some(function (r) { return r.ok && r.recarregar; });
+  return { ok: true, resultados: resultados, tela: mudouHoje ? montarHoje_(u) : null };
+}
+
+/** uids já gravados, da aba envio_recebido: { uid: true }. */
+function enviosGravados_() {
+  if (MEMO_._envios) return MEMO_._envios;
+  const aba = planilha_().getSheetByName('envio_recebido');
+  const saida = {};
+  if (aba && aba.getLastRow() > 1) {
+    const cab = abaAutomatica_('envio_recebido').cab;
+    const cId = cab.indexOf('id'), cSit = cab.indexOf('situacao');
+    aba.getRange(2, 1, aba.getLastRow() - 1, cab.length).getDisplayValues().forEach(function (l) {
+      if (l[cSit] === 'Gravado') saida[l[cId]] = true;
+    });
+  }
+  MEMO_._envios = saida;
+  return saida;
+}
+
+/** Anota o que chegou do aparelho: gravado ou recusado (com o motivo). Falha aqui não desfaz o registro. */
+function anotarEnvio_(u, uid, dados, nomeAcao, r) {
+  try {
+    const texto = function (d) { return "'" + Utilities.formatDate(d, fuso_(), 'dd/MM/yyyy HH:mm:ss'); };
+    const agora = new Date();
+    acrescentarLinha_('envio_recebido', {
+      id: uid, recebido_em: texto(agora), feito_em: texto(momentoDoRegistro_(dados, agora)), usuario: u.usuario, acao: nomeAcao,
+      situacao: r.ok ? 'Gravado' : 'Recusado', motivo: r.ok ? '' : textoLivre_(String(r.erro || '').slice(0, 300)),
+    });
+    if (r.ok && MEMO_._envios) MEMO_._envios[uid] = true;
+  } catch (err) {
+    console.error('envio_recebido: ' + err);
+  }
+}
+
+/** Quando a pessoa salvou no aparelho (dados.criado, em ms); sem isso, ou se a hora não faz sentido, agora. */
+function momentoDoRegistro_(dados, agora) {
+  const n = Number(dados.criado);
+  return n > 0 && n <= agora.getTime() && agora.getTime() - n <= ENVIO_ATRASO_DIAS * 864e5 ? new Date(n) : agora;
 }
 
 // ---------------------------------------------------------------- tela Hoje
@@ -261,6 +341,7 @@ function gerarDosesDoDia_(u) {
     });
 
     if (novas.length) inserirLinhas_(adm, novas);
+    SpreadsheetApp.flush();
   } finally {
     trava.releaseLock();
   }
@@ -343,6 +424,7 @@ function montarHoje_(u) {
     usuario: publico_(u),
     data: dia,
     pode_registrar: PODE_REGISTRAR.indexOf(u.perfil) >= 0,
+    lote: LOTE_MAX,   // 0.27.1: aceita vários registros num pedido só
     varios_pacientes: pacientes.length > 1,
     pacientes: pacientes.map(function (p) { return { id: p.id, nome: p.nome }; }),
     plantao: plantaoAgora_(agora, tz, equipeIdx),
@@ -496,18 +578,20 @@ function validarRegistro_(u, dados, agora, tz, exigirMotivoAtraso, semLimiteRetr
   const proprio = responsavelPermitido_(u, dados.responsavel_id, responsavelOriginal);
   if (proprio) return { erro: proprio };
 
-  let quando = agora;
+  // Prazo e troca de plantão contam da hora em que a pessoa salvou, não da hora em que o envio chegou (0.27.1).
+  const feito = momentoDoRegistro_(dados, agora);
+  let quando = feito;
   if (dados.data_hora) {
     const m = String(dados.data_hora).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
     if (!m) return { erro: 'Hora inválida.' };
     quando = Utilities.parseDate(m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5], tz, 'yyyy-MM-dd HH:mm');
   }
   if (quando - agora > 5 * 60000) return { erro: 'A hora não pode estar no futuro.' };
-  if (!semLimiteRetroativo && agora - quando > RETROATIVO_HORAS * 3600000 && u.perfil !== 'admin') {
+  if (!semLimiteRetroativo && feito - quando > RETROATIVO_HORAS * 3600000 && u.perfil !== 'admin') {
     return { erro: 'Mais de ' + RETROATIVO_HORAS + ' h atrás: só um admin pode lançar.' };
   }
   const observacao = String(dados.observacao || '').trim().slice(0, 500);
-  if (exigirMotivoAtraso !== false && turnoDe_(quando, tz).indice < turnoDe_(agora, tz).indice && !observacao) {
+  if (exigirMotivoAtraso !== false && turnoDe_(quando, tz).indice < turnoDe_(feito, tz).indice && !observacao) {
     return { erro: 'Lançado depois da troca de plantão: escreva o motivo do atraso na observação.' };
   }
   return { responsavel: responsavel, quando: quando, observacao: observacao };
@@ -2146,6 +2230,8 @@ function aplicarAcesso_(u, pa, equipeId, v) {
 const ABAS_AUTOMATICAS_ = {
   log_cadastros: ['id', 'data_hora', 'usuario', 'tabela', 'registro_id', 'acao', 'detalhe'],
   log_registros: ['id', 'data_hora', 'usuario', 'responsavel', 'registro', 'registro_id', 'acao', 'detalhe'],
+  // 0.27.1: o que chegou dos aparelhos (id = uid do envio): evita gravar duas vezes e guarda o motivo das recusas
+  envio_recebido: ['id', 'recebido_em', 'feito_em', 'usuario', 'acao', 'situacao', 'motivo'],
   unidade_concentracao: ['id', 'nome', 'ativo'],
   unidade_apresentacao: ['id', 'nome', 'ativo'],
   forma_farmaceutica: ['id', 'nome', 'ativo'],
