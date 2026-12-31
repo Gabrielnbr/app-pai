@@ -340,8 +340,8 @@ async function arquivarCuidado(tabela, x, ativo) {
 
 // Abriu o app direto num endereço destas telas (…#orientacoes): o app.js começou antes deste arquivo carregar e foi
 // para a Hoje; o endereço pedido foi guardado no index.html, antes do app.js. Espera o login carregar (até 30 s).
-(function abrirEnderecoInicial() {
-  const alvo = { '#orientacoes': 'tela-orientacoes', '#documentos': 'tela-documentos' }[window.ENDERECO_INICIAL];
+function abrirEnderecoInicial(telas) {
+  const alvo = telas[window.ENDERECO_INICIAL];
   if (!alvo || !lerSessao()) return;
   let vezes = 0;
   const tentar = () => {
@@ -349,4 +349,5 @@ async function arquivarCuidado(tabela, x, ativo) {
     if (++vezes < 100) setTimeout(tentar, 300);
   };
   tentar();
-})();
+}
+abrirEnderecoInicial({ '#orientacoes': 'tela-orientacoes', '#documentos': 'tela-documentos' });
