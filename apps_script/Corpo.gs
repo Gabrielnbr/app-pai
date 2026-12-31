@@ -89,6 +89,8 @@ function corpo_(u, dados) {
   });
   return {
     ok: true, paciente_id: paciente ? paciente.id : '', eventos: eventos,
+    // 0.27.0 (Eventos.gs): de que evento de saúde faz parte e que remédio trata; null = ainda sem esse arquivo
+    ligacoes: paciente && typeof ligacoesDoCorpo_ === 'function' ? ligacoesDoCorpo_(u, paciente.id) : null,
     listas: {
       regioes: CORPO_REGIOES, lados: CORPO_LADOS, detalhes: CORPO_DETALHES, tipos: CORPO_TIPOS,
       partes: tabela_('corpo_parte').linhas.filter(function (p) { return ativo_(p.ativo); })
@@ -259,6 +261,7 @@ function corpoApagar_(u, dados) {
   });
   alvos.forEach(function (a) { tabela_(a[0]).aba.deleteRow(a[1]._linha); });
   Object.keys(ABAS_CORPO_).forEach(esquecerAba_);
+  if (typeof tirarLigacoesDe_ === 'function') tirarLigacoesDe_('corpo', evento.id);   // 0.27.0: evento e remédio ligados
   return { ok: true, id: evento.id };
 }
 
