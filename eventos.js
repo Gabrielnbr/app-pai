@@ -333,7 +333,8 @@ function formEvento(spec, inicial, ...meio) {
         botao.textContent = spec.botao || 'Salvar';
       }
     },
-  }, () => depoisDoForm(() => { redesenharEventos(); window.scrollTo(0, 0); }), inicial);
+  }, () => depoisDoForm(() => { redesenharEventos(); window.scrollTo(0, 0); }));
+  if (inicial) preencherForm(form, inicial);   // já, e não um instante depois como no formulario(): não apaga o que a pessoa digitar
   form.querySelector('.erro').before(...meio);
   form.querySelector('button[type=submit]').textContent = spec.botao || 'Salvar';
   preencher($('tela-eventos'), form);
